@@ -5,6 +5,7 @@ media/routes/*
 !media/routes/.gitkeep
 media/derived/
 media/manifest.json
+media/exif.csv
 
 # OS / tooling
 .DS_Store

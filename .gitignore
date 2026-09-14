@@ -1,0 +1,12 @@
+# Media: originals and generated copies live outside git
+media/photos/*
+!media/photos/.gitkeep
+media/routes/*
+!media/routes/.gitkeep
+media/derived/
+media/manifest.json
+
+# OS / tooling
+.DS_Store
+__pycache__/
+*.pyc

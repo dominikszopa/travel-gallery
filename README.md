@@ -51,7 +51,7 @@ never edit them by hand.
    in EXIF, push the CSV values into the files themselves so the build can read them:
 
    ```bash
-   pip install piexif mutagen pillow
+   pip install -r requirements.txt
    ```
 
    ```bash

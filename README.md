@@ -94,7 +94,10 @@ but get no pin on the globe. The first route uses the page's accent colour.
 The build reads the first `.kml` inside each `.kmz` and looks for:
 
 - `<Document><name>` — the trip name (falls back to the filename).
-- `<Placemark>` with a `<Point>` — a waypoint; its `<name>` labels nearby photos.
+- `<Placemark>` with a `<Point>` — a named marker. It is drawn on the globe as a dot in the
+  route's colour labelled with its `<name>` (everything before the first comma, so
+  "Ulan-Ude, Buryatia, Russia" shows as "Ulan-Ude"), and it labels nearby photos.
+  Points without a name are ignored, and a name is only taken once per trip.
 - `<Placemark>` with a `<LineString>` — the route line. Multiple line placemarks are
   concatenated in document order. Coordinates are `lon,lat[,alt]` as in standard KML.
 

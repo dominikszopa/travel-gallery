@@ -160,8 +160,23 @@ class Component extends DCLogic {
   applyManifest() {
     if (!this.mapLoaded || this.applied || !this.state.photos.length && !this.state.routes.length) return;
     this.applied = true;
-    this.addRoutes();
+    const routeCoords = this.addRoutes();
     this.addPins();
+    routeCoords.then(coords => this.fitToContent(coords));
+  }
+
+  // Frame everything on the globe: photo pins plus every route line.
+  fitToContent(routeCoords) {
+    const map = this.map;
+    if (!map) return;
+    const bounds = new maplibregl.LngLatBounds();
+    this.state.photos.forEach(p => { if (p.lat != null && p.lon != null) bounds.extend([p.lon, p.lat]); });
+    routeCoords.forEach(c => bounds.extend(c));
+    if (bounds.isEmpty()) return;
+    // plain array, not a LngLatBounds: the instance loses its prototype crossing the runtime's wrapper
+    const cam = map.cameraForBounds(bounds.toArray(), { padding: 90 });
+    if (!cam) return;
+    map.easeTo({ center: cam.center, zoom: Math.min(cam.zoom, 5.2), duration: 2600 });
   }
 
   boot(tries = 0) {
@@ -176,7 +191,7 @@ class Component extends DCLogic {
     const theme = this.props.relief || 'Hypsometric';
     const map = new maplibregl.Map({
       container: this.mapEl,
-      center: [92, 42],
+      center: [20, 5],
       zoom: 1.9,
       minZoom: 0.6,
       maxZoom: 12,
@@ -242,7 +257,6 @@ class Component extends DCLogic {
 
       this.mapLoaded = true;
       this.applyManifest();
-      map.easeTo({ center: [88, 41], zoom: 2.35, duration: 2600 });
     });
   }
 
@@ -250,10 +264,10 @@ class Component extends DCLogic {
 
   addRoutes() {
     const map = this.map;
-    this.state.routes.forEach((route, i) => {
+    const loads = this.state.routes.map((route, i) => {
       const color = this.routeColor(i);
-      fetch(encodePath(route.data)).then(r => r.json()).then(d => {
-        if (!map || !map.getStyle()) return;
+      return fetch(encodePath(route.data)).then(r => r.json()).then(d => {
+        if (!map || !map.getStyle()) return [];
         const fc = { type: 'FeatureCollection', features: (d.lines || []).map(l => ({ type: 'Feature', properties: { name: l.name }, geometry: { type: 'LineString', coordinates: l.coords } })) };
         map.addSource('r-' + route.key, { type: 'geojson', data: fc });
         map.addLayer({ id: 'rg-' + route.key, type: 'line', source: 'r-' + route.key,
@@ -264,8 +278,10 @@ class Component extends DCLogic {
           paint: { 'line-color': color, 'line-width': ['interpolate', ['linear'], ['zoom'], 1, 1.1, 4, 1.8, 9, 3.4], 'line-opacity': 0.95 } });
         // keep pins above the lines
         (this.markers || []).forEach(m => m && m.addTo(map));
-      }).catch(err => console.warn('Atlas: route ' + route.key + ' failed to load', err));
+        return fc.features.flatMap(f => f.geometry.coordinates);
+      }).catch(err => { console.warn('Atlas: route ' + route.key + ' failed to load', err); return []; });
     });
+    return Promise.all(loads).then(all => all.flat());
   }
 
   addPins() {

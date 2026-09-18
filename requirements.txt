@@ -2,3 +2,6 @@
 piexif>=1.1.3
 mutagen>=1.47
 pillow>=10
+
+# Railway Infrastructure as Code (.railway/railway.py): railway config plan / apply
+railway-sdk>=0.2

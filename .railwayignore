@@ -1,0 +1,9 @@
+# Only the page, Caddy config and scripts go into the image; media is synced to the volume.
+.git/
+.claude/
+venv/
+media/
+examples/
+*.py
+requirements.txt
+.DS_Store

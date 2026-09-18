@@ -11,8 +11,8 @@
 #
 # Needs the Railway CLI, logged in (`railway login`) and linked to the project (`railway link`).
 # Media sync (scripts/deploy_media.py) uploads exactly what media/manifest.json references
-# (resized copies and route lines, or the originals when no resized copy exists), so RAW
-# files, videos and unused originals never leave this machine. It prints an estimate first
+# (resized copies, video transcodes/posters and route lines, or the originals when no derived
+# copy exists), so RAW files and unused originals never leave this machine. It prints an estimate first
 # and shows a progress bar; only new or changed files are uploaded, the manifest goes last,
 # and files no longer referenced are deleted once the new manifest is live.
 set -euo pipefail

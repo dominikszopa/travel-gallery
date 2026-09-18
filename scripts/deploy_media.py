@@ -2,8 +2,9 @@
 """Sync media/ to the Railway volume, with an upload estimate and a progress bar.
 
 Used by scripts/deploy.sh (run `scripts/build_media.py` first). Uploads exactly what
-media/manifest.json references: resized copies and route lines, or the originals when no
-resized copy exists. RAW files, videos and unreferenced originals never leave this machine.
+media/manifest.json references: resized copies, video transcodes and posters, and route
+lines, or the originals when no resized copy / transcode exists. RAW files and unreferenced
+originals never leave this machine.
 
 Plan:
   * a file is uploaded when it is missing from the volume, its size differs, or the local
@@ -98,7 +99,9 @@ def wanted() -> dict[str, int]:
     refs = {"manifest.json"}
     for p in m.get("photos", []):
         refs.add(p["src"])
-        refs.add(p.get("thumb") or p["src"])
+        for key in ("thumb", "poster"):  # videos may lack both when no frame could be extracted
+            if p.get(key):
+                refs.add(p[key])
     for r in m.get("routes", []):
         refs.add(r["data"])
     out = {}

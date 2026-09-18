@@ -22,9 +22,12 @@
   a:hover { color:#f4c078; }
   .maplibregl-ctrl-attrib { font-family:"IBM Plex Mono",monospace; font-size:9px; background:rgba(8,9,11,.55) !important; color:#8d8880 !important; }
   .maplibregl-ctrl-attrib a { color:#8d8880 !important; }
-  .om-pin { width:46px; height:46px; border-radius:999px; overflow:hidden; cursor:pointer; border:1.5px solid rgba(255,255,255,.85); box-shadow:0 2px 14px rgba(0,0,0,.6); transition:transform .22s cubic-bezier(.2,.8,.2,1); }
+  .om-pin { position:relative; width:46px; height:46px; border-radius:999px; overflow:hidden; cursor:pointer; background:#14161a; border:1.5px solid rgba(255,255,255,.85); box-shadow:0 2px 14px rgba(0,0,0,.6); transition:transform .22s cubic-bezier(.2,.8,.2,1); }
   .om-pin:hover { transform:scale(1.14); }
   .om-pin img { width:100%; height:100%; object-fit:cover; display:block; }
+  .om-play { display:block; width:0; height:0; border-style:solid; border-width:5px 0 5px 8px; border-color:transparent transparent transparent currentColor; }
+  .om-pin-play { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(8,9,11,.32); color:#fff; }
+  .om-pin-play .om-play { border-width:7px 0 7px 12px; margin-left:3px; filter:drop-shadow(0 1px 3px rgba(0,0,0,.8)); }
   @keyframes om-fade { from { opacity:0 } to { opacity:1 } }
 </style>
 </helmet>
@@ -42,7 +45,19 @@
       </div>
       <sc-for list="{{ photos }}" as="p" hint-placeholder-count="3">
         <figure style="break-inside:avoid; margin:0 0 14px; display:block;">
-          <img src="{{ p.thumb }}" alt="{{ p.place }}" width="{{ p.w }}" height="{{ p.h }}" loading="lazy" onClick="{{ p.open }}" style="width:100%; height:auto; display:block; border-radius:4px; cursor:pointer; background:#14161a;" />
+          <div onClick="{{ p.open }}" style="position:relative; border-radius:4px; overflow:hidden; cursor:pointer; background:#14161a;">
+            <sc-if value="{{ p.hasThumb }}">
+              <img src="{{ p.thumb }}" alt="{{ p.place }}" width="{{ p.w }}" height="{{ p.h }}" loading="lazy" style="width:100%; height:auto; display:block;" />
+            </sc-if>
+            <sc-if value="{{ p.noThumb }}">
+              <div style="{{ p.blankStyle }}"></div>
+            </sc-if>
+            <sc-if value="{{ p.isVideo }}">
+              <div style="position:absolute; left:10px; bottom:10px; display:flex; align-items:center; gap:7px; padding:5px 10px 5px 9px; border-radius:999px; background:rgba(8,9,11,.66); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); color:#f2efea; font-family:'IBM Plex Mono',monospace; font-size:10px; letter-spacing:.08em;">
+                <span class="om-play"></span>{{ p.durationLabel }}
+              </div>
+            </sc-if>
+          </div>
           <figcaption style="display:flex; justify-content:space-between; gap:12px; padding:9px 2px 0; font-family:'IBM Plex Mono',monospace; font-size:10.5px; letter-spacing:.06em; color:#8d8880;">
             <span>{{ p.place }}</span>
             <span style="white-space:nowrap;">{{ p.date }}</span>
@@ -74,7 +89,13 @@
     <div style="{{ trackStyle }}">
       <sc-for list="{{ photos }}" as="p" hint-placeholder-count="3">
         <div style="flex:0 0 100%; width:100%; height:100%; display:flex; align-items:center; justify-content:center;">
-          <img src="{{ p.src }}" alt="{{ p.place }}" loading="{{ p.loading }}" data-img="1" draggable="false" style="max-width:100%; max-height:100%; object-fit:contain; display:block; user-select:none; -webkit-user-drag:none;" />
+          <sc-if value="{{ p.isPhoto }}">
+            <img sc-camel-src="{{ p.src }}" alt="{{ p.place }}" loading="{{ p.loading }}" data-img="1" draggable="false" style="max-width:100%; max-height:100%; object-fit:contain; display:block; user-select:none; -webkit-user-drag:none;" />
+          </sc-if>
+          <sc-if value="{{ p.isVideo }}">
+            <!-- sc-camel- keeps src/poster out of the raw DOM, else the browser fetches the literal placeholders before the runtime compiles the template -->
+            <video sc-camel-src="{{ p.playSrc }}" sc-camel-poster="{{ p.playPoster }}" controls="{{ p.isVideo }}" playsInline="{{ p.isVideo }}" preload="metadata" data-video="1" data-idx="{{ p.idx }}" onFocus="{{ blurPlayer }}" style="max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; display:block; background:#000;"></video>
+          </sc-if>
         </div>
       </sc-for>
     </div>
@@ -95,14 +116,15 @@
       <div style="font-family:'IBM Plex Mono',monospace; font-size:10.5px; letter-spacing:.14em; color:#b9b3aa;">{{ counter }}</div>
       <button onClick="{{ close }}" style="pointer-events:auto; width:34px; height:34px; border-radius:999px; border:1px solid rgba(255,255,255,.14); background:rgba(18,20,24,.6); color:#e7e2da; font-size:15px; line-height:1; cursor:pointer; backdrop-filter:blur(14px);">✕</button>
     </div>
-    <div style="{{ hintStyle }}">Tap photo for details · swipe to move · swipe up to close</div>
+    <div style="{{ hintStyle }}">{{ hint }}</div>
   </div>
 </div>
 
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props="{&quot;startMode&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;globe&quot;,&quot;gallery&quot;],&quot;default&quot;:&quot;globe&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Behaviour&quot;},&quot;relief&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;Hypsometric&quot;,&quot;Monochrome&quot;],&quot;default&quot;:&quot;Hypsometric&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Map&quot;},&quot;accent&quot;:{&quot;editor&quot;:&quot;color&quot;,&quot;options&quot;:[&quot;#e8a33d&quot;,&quot;#f26c4f&quot;,&quot;#7f9cf5&quot;,&quot;#e5e2dc&quot;],&quot;default&quot;:&quot;#e8a33d&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Map&quot;}}">
-// Photos and routes come from ./media. Run `python3 scripts/build_media.py` after
-// adding files there; it writes media/manifest.json (+ resized copies and route lines).
+// Photos, videos and routes come from ./media. Run `python3 scripts/build_media.py` after
+// adding files there; it writes media/manifest.json (+ resized copies, posters, transcodes and route lines).
+// Each manifest item has type "photo" or "video"; a video's src is playable and it may carry a poster.
 const MANIFEST_URL = 'media/manifest.json';
 
 // First route gets the accent colour, the rest walk this list.
@@ -130,6 +152,7 @@ const CITIES = [
 
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
 const fmt = (v, pos, neg) => Math.abs(v).toFixed(4) + '° ' + (v >= 0 ? pos : neg);
+const fmtDuration = (s) => { const t = Math.round(s || 0); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
 const encodePath = (p) => p.split('/').map(encodeURIComponent).join('/');
 // KMZ waypoints are often named 'Ulan-Ude, Buryatia, Russia'; the marker only shows the place.
 const shortPlace = (s) => String(s || '').split(',')[0].trim();
@@ -153,7 +176,14 @@ class Component extends DCLogic {
 
   loadManifest() {
     fetch(MANIFEST_URL).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(m => {
-      const photos = (m.photos || []).map(p => ({ ...p, src: encodePath(p.src), thumb: encodePath(p.thumb || p.src) }));
+      const photos = (m.photos || []).map(p => ({
+        ...p,
+        type: p.type || 'photo',
+        src: encodePath(p.src),
+        poster: p.poster ? encodePath(p.poster) : null,
+        // a video with no extractable frame has no thumbnail at all; the page draws a blank tile
+        thumb: p.thumb ? encodePath(p.thumb) : (p.type === 'video' ? null : encodePath(p.src))
+      }));
       this.setState({ photos, routes: m.routes || [] }, () => this.applyManifest());
     }).catch(err => console.warn('Atlas: could not load ' + MANIFEST_URL + ' — run scripts/build_media.py', err));
   }
@@ -315,8 +345,16 @@ class Component extends DCLogic {
       if (p.lat == null || p.lon == null) return null;
       const el = document.createElement('div');
       el.className = 'om-pin';
-      const img = document.createElement('img');
-      img.src = p.thumb; img.alt = p.place; img.loading = 'lazy'; el.appendChild(img);
+      if (p.thumb) {
+        const img = document.createElement('img');
+        img.src = p.thumb; img.alt = p.place; img.loading = 'lazy'; el.appendChild(img);
+      }
+      if (p.type === 'video') {
+        const badge = document.createElement('span');
+        badge.className = 'om-pin-play';
+        badge.appendChild(document.createElement('span')).className = 'om-play';
+        el.appendChild(badge);
+      }
       el.addEventListener('click', (ev) => { ev.stopPropagation(); this.open(i); });
       return new maplibregl.Marker({ element: el }).setLngLat([p.lon, p.lat]).addTo(this.map);
     });
@@ -329,18 +367,40 @@ class Component extends DCLogic {
     this.map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(this.map.getZoom(), 4.6), duration: 1400 });
   }
 
+  // the neighbours of the open item keep their source (so they are ready to swipe to), so a playing video
+  // has to be stopped explicitly whenever the viewer moves or closes
+  pauseVideos() { document.querySelectorAll('video[data-video]').forEach(v => { if (!v.paused) v.pause(); }); }
+
+  // A video starts playing as soon as it is the open item. Every way of getting there (tap, swipe, arrow key)
+  // is a user gesture, so play() with sound is allowed; if a browser still refuses, the poster and the
+  // native play button remain.
+  playCurrent() {
+    const i = this.state.open;
+    const p = i === null ? null : this.state.photos[i];
+    if (!p || p.type !== 'video') return;
+    const v = document.querySelector('video[data-video][data-idx="' + i + '"]');
+    if (!v || !v.paused) return;
+    const started = v.play();
+    if (started && started.catch) started.catch(() => {});
+  }
+
   // jump: opening from a pin or the gallery lands on the photo directly instead of sliding the track to it
-  open = (i) => { this.setState({ open: i, info: false, dx: 0, dy: 0, jump: true }); this.flyTo(i); };
-  close = () => { this.setState({ open: null, info: false, dx: 0, dy: 0 }); };
+  open = (i) => { this.pauseVideos(); this.setState({ open: i, info: false, dx: 0, dy: 0, jump: true }, () => this.playCurrent()); this.flyTo(i); };
+  close = () => { this.pauseVideos(); this.setState({ open: null, info: false, dx: 0, dy: 0 }); };
   go = (d) => {
     const n = Math.min(this.state.photos.length - 1, Math.max(0, this.state.open + d));
-    this.setState({ open: n, info: false, jump: false });
+    if (n !== this.state.open) this.pauseVideos();
+    this.setState({ open: n, info: false, jump: false }, () => this.playCurrent());
     this.flyTo(n);
   };
 
   down = (e) => {
     if (this.state.open === null) return;
-    this.start = { x: e.clientX, y: e.clientY, t: Date.now(), img: !!(e.target.closest && e.target.closest('[data-img]')) };
+    // the video player keeps its own gestures (scrub, play); swipe and tap on the space around it
+    if (e.target.closest && e.target.closest('[data-video]')) return;
+    const cur = this.state.photos[this.state.open];
+    const onMedia = !!(e.target.closest && e.target.closest('[data-img]')) || (cur && cur.type === 'video');
+    this.start = { x: e.clientX, y: e.clientY, t: Date.now(), img: onMedia };
     this.setState({ drag: true, jump: false, axis: null, dx: 0, dy: 0 });
   };
   move = (e) => {
@@ -389,12 +449,24 @@ class Component extends DCLogic {
 
     return {
       mapRef: (el) => { if (el && !this.mapEl) { this.mapEl = el; } },
-      photos: PHOTOS.map((p, i) => ({
-        ...p,
-        open: () => this.open(i),
-        // only the open photo and its neighbours load eagerly in the viewer
-        loading: (s.open !== null && Math.abs(i - s.open) <= 1) ? 'eager' : 'lazy'
-      })),
+      photos: PHOTOS.map((p, i) => {
+        const near = s.open !== null && Math.abs(i - s.open) <= 1;
+        const video = p.type === 'video';
+        return {
+          ...p,
+          idx: i,
+          open: () => this.open(i),
+          isVideo: video, isPhoto: !video,
+          hasThumb: !!p.thumb, noThumb: !p.thumb,
+          blankStyle: 'aspect-ratio:' + (p.w && p.h ? p.w + '/' + p.h : '16/9') + '; background:#14161a;',
+          durationLabel: video ? fmtDuration(p.duration) : '',
+          // only the open photo and its neighbours load eagerly in the viewer
+          loading: near ? 'eager' : 'lazy',
+          // a video only gets a source while it is open or next in line, so nothing streams (or keeps playing) off-screen
+          playSrc: video && near ? p.src : null,
+          playPoster: video && near ? p.poster : null
+        };
+      }),
       legend: s.routes.map((r, i) => ({
         key: r.key,
         label: (r.from && r.to) ? r.from + ' → ' + r.to : r.name,
@@ -437,6 +509,7 @@ class Component extends DCLogic {
         + (openView && !s.info && !s.drag ? 'opacity:1;' : 'opacity:0;'),
 
       counter: openView ? String(s.open + 1).padStart(2, '0') + ' / ' + String(PHOTOS.length).padStart(2, '0') : '',
+      hint: cur && cur.type === 'video' ? 'Tap around the video for details · swipe to move · swipe up to close' : 'Tap photo for details · swipe to move · swipe up to close',
       curCaption: cur ? cur.caption : '',
       curPlace: cur ? cur.place : '',
       curDate: cur ? cur.date : '',
@@ -444,6 +517,9 @@ class Component extends DCLogic {
       curCoords: cur && cur.lat != null ? fmt(cur.lat, 'N', 'S') + ', ' + fmt(cur.lon, 'E', 'W') : '',
       close: this.close,
       down: this.down, move: this.move, up: this.up,
+      // a focused native player keeps every key for its own controls (none reach the page) and its clicks
+      // never bubble, so drop focus as soon as it gets it: Escape and the arrows keep working after pressing play
+      blurPlayer: (e) => e.target.blur(),
     };
   }
 }

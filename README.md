@@ -1,16 +1,19 @@
 # Overland Atlas
 
-A globe + gallery of two motorcycle trips. `index.html` is a Claude Design component
-(runtime in `support.js`); everything it shows comes from the `media/` directory.
+A globe + gallery of two motorcycle trips, in photos and short videos. `index.html` is a
+Claude Design component (runtime in `support.js`); everything it shows comes from the
+`media/` directory.
 
 ## Layout
 
 ```
 media/
-  photos/        original JPEGs — date, GPS, camera and description are read from EXIF
+  photos/        original JPEGs and .mp4/.mov videos — date, GPS, camera and description are
+                 read from EXIF (photos) or the container metadata (videos)
   routes/        Google My Maps KMZ exports, one per trip
-  exif.csv       optional sidecar with a "Filename" and a "Description" column per photo
-  derived/       generated: web/ (≤2000 px), thumb/ (≤640 px), routes/*.json (simplified lines)
+  exif.csv       optional sidecar with a "Filename" and a "Description" column per file
+  derived/       generated: web/ (≤2000 px photos, video posters and H.264 transcodes),
+                 thumb/ (≤640 px), routes/*.json (simplified lines)
   manifest.json  generated: what the page fetches
 examples/
   exif.csv           sample sidecar showing the expected columns
@@ -26,7 +29,8 @@ working gallery you need to supply:
 
 | File | Required | Source |
 |------|----------|--------|
-| `media/photos/*.jpg` | yes | Your originals. Only `.jpg`/`.jpeg` are picked up by the build; RAW and video files can sit alongside them and are ignored. |
+| `media/photos/*.jpg` | yes | Your photos. Only `.jpg`/`.jpeg` are picked up; RAW files can sit alongside them and are ignored. |
+| `media/photos/*.mp4`, `*.mov` | no | Your videos. Date, GPS and description are read from the file's own metadata (phones write these; `update_exif.py` can add them from the CSV). Other video formats are ignored. |
 | `media/routes/*.kmz` | yes | One per trip. Export from Google My Maps (⋮ → *Export to KML/KMZ*), or zip a hand-written KML like [examples/Example Trip.kml](examples/Example%20Trip.kml). |
 | `media/exif.csv` | no | Caption / GPS sidecar. Copy [examples/exif.csv](examples/exif.csv) and edit. |
 
@@ -35,13 +39,13 @@ never edit them by hand.
 
 ## Workflow
 
-1. **Add media.** Drop photos into `media/photos/` and one KMZ per trip into `media/routes/`.
+1. **Add media.** Drop photos and videos into `media/photos/` and one KMZ per trip into `media/routes/`.
 
 2. **(Optional) Fill in `media/exif.csv`.** Start from `examples/exif.csv`. The columns are:
 
    | Column | Used by | Notes |
    |--------|---------|-------|
-   | `Filename` | both scripts | Must match the file in `media/photos/` exactly. Rows with an empty `Filename` are skipped (handy for tracking RAWs you haven't exported). |
+   | `Filename` | both scripts | Must match the file in `media/photos/` exactly (photo or video). Rows with an empty `Filename` are skipped (handy for tracking RAWs you haven't exported). |
    | `Description` | both scripts | The caption. Takes precedence over the photo's EXIF `ImageDescription`. |
    | `GPS Coordinates` | `update_exif.py` | `"lat, lon"` in decimal degrees. |
    | `Location` | `update_exif.py` | Free-text place name written into EXIF. |
@@ -62,14 +66,18 @@ never edit them by hand.
    python3 update_exif.py --write  # actually writes JPEG EXIF / MP4 tags
    ```
 
-4. **Build.** Generates resized copies, simplified route lines and the manifest:
+4. **Build.** Generates resized copies, video posters and transcodes, simplified route lines
+   and the manifest:
 
    ```bash
    python3 scripts/build_media.py
    ```
 
-   Needs only the Python standard library plus `sips` (macOS) for resizing; without `sips`
-   the page falls back to the originals. Pass `--force` to regenerate every resized copy.
+   Needs only the Python standard library plus `sips` (macOS) for resizing photos; without
+   `sips` the page falls back to the originals. Videos use `ffmpeg` if it is installed
+   (`brew install ffmpeg` / `apt install ffmpeg`); on a Mac without it the built-in
+   `qlmanage` grabs the poster frame and `avconvert` transcodes, so nothing extra is needed.
+   Pass `--force` to regenerate every derived file, transcodes included (slow).
 
 5. **Serve.** The page fetches the manifest, so it needs HTTP:
 
@@ -127,8 +135,9 @@ volume, and prints an estimate before uploading anything:
 [██████████░░░░░░░░░░░░░░░░░░]  36%  114/317 files  88.0 MB/243.3 MB  1m05s  ETA 1m52s  derived/web/DSCF1801.jpg
 ```
 
-Only the resized copies and route lines are uploaded (or the originals when `sips` is
-unavailable); RAW files, videos and unreferenced originals never leave your machine. A file
+Only the resized copies, video posters and transcodes, and route lines are uploaded (or
+the originals when no derived copy exists); RAW files and unreferenced originals never leave
+your machine. A file
 is uploaded when it is new, has a different size, or is newer than the volume's copy. A
 directory that does not exist on the volume yet goes up in a single call, which is far faster
 than the roughly five seconds of connection overhead each per-file call costs (pass
@@ -159,13 +168,50 @@ container, so expect a few seconds of downtime per deploy. Media syncs do not re
 
 ## How captions and places are derived
 
-Each photo's caption is, in order of precedence: its row in `exif.csv`, then its EXIF
-`ImageDescription` (camera placeholders are ignored, and a trailing " - Place" suffix is
-dropped since the place is shown separately), then its place name.
+Each item's caption is, in order of precedence: its row in `exif.csv`, then its own
+description tag — EXIF `ImageDescription` for photos, the MP4 description or comment for
+videos (camera placeholders are ignored, and a trailing " - Place" suffix is dropped since
+the place is shown separately) — then its place name.
 
-Each photo is matched to the nearest route and labelled with the nearest waypoint, a nearby
-city, or "Between A and B" along the route. Photos without GPS still appear in the gallery
-but get no pin on the globe. The first route uses the page's accent colour.
+Each item is matched to the nearest route and labelled with the nearest waypoint, a nearby
+city, or "Between A and B" along the route. Photos and videos without GPS still appear in
+the gallery but get no pin on the globe. The first route uses the page's accent colour.
+
+## Videos
+
+`.mp4` and `.mov` files in `media/photos/` are treated like photos: they get a pin on the
+globe and a tile in the gallery (both marked with a play badge and the clip length), and
+open in the viewer as an inline player with the native controls, and start playing as soon
+as they are opened or swiped to. Swiping and tapping for details work on the space around
+the player.
+
+The build reads from the container metadata, in the same places phones and
+`update_exif.py` write it:
+
+- **Date** — the `©day` / `com.apple.quicktime.creationdate` tag when present (local time,
+  like EXIF). Otherwise the movie header's creation time, which is UTC, shifted to the time
+  zone the clip's longitude implies (or this machine's zone if it has no GPS).
+- **GPS** — ISO 6709 in `©xyz` (Android, `update_exif.py`) or
+  `com.apple.quicktime.location.ISO6709` (iPhone).
+- **Camera, size, length** — make/model keys, the video track's dimensions (rotation
+  applied) and the movie duration, shown in the viewer's detail line.
+
+Derived files, all under `media/derived/`:
+
+| File | What |
+|------|------|
+| `web/<name>.<ext>.jpg` | poster frame (≤2000 px), shown in the viewer before play |
+| `thumb/<name>.<ext>.jpg` | gallery tile / globe pin (≤640 px) |
+| `web/<name>.mp4` | H.264/AAC transcode fitting 1920 px, fast-start, made only when needed |
+
+A video is transcoded when it is bigger than 1080p or 40 MB, is a `.mov`, or is not H.264
+(HEVC from an iPhone, for example); otherwise the original is served as it is. Thresholds
+are constants at the top of `scripts/build_media.py`. When a poster frame cannot be
+extracted (no `ffmpeg` and not on a Mac) the video still appears, as a blank tile with a
+play badge.
+
+In `media/manifest.json` every item carries `type` (`photo` or `video`); videos add `src`
+(the playable file), `poster`, `thumb` and `duration` in seconds.
 
 ## Route file structure
 

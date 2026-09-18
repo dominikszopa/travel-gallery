@@ -79,6 +79,84 @@ never edit them by hand.
 
    Then open http://localhost:8765/
 
+## Deploying (Railway)
+
+The live site is https://atlas-production-94f1.up.railway.app (Railway project `overland-atlas`,
+service `atlas`). It runs on [Railway](https://railway.com) as one Caddy container built from
+[Dockerfile](Dockerfile) (config in [Caddyfile](Caddyfile)) that serves `index.html`,
+`support.js` and `/media/*`. `/srv/media` inside the container is a persistent Railway
+**volume**, so photos survive redeploys and restarts and are never part of the image or git.
+The project's infrastructure (service, volume, healthcheck, restart policy) is declared in
+[.railway/railway.py](.railway/railway.py).
+
+```
+laptop                                     Railway service "atlas"
+  index.html, support.js ── railway up ──▶  image: caddy + page
+  media/ (built locally) ── deploy.sh  ──▶  volume "atlas-volume" mounted at /srv/media
+```
+
+### Updating the live site
+
+```bash
+scripts/deploy.sh          # rebuild media, deploy the page, sync media to the volume
+```
+
+```bash
+scripts/deploy.sh code     # only the page changed (index.html, support.js, Caddyfile)
+```
+
+```bash
+scripts/deploy.sh media    # only photos / routes / exif.csv changed
+```
+
+```bash
+scripts/deploy.sh plan     # estimate what a media sync would upload, without uploading
+```
+
+The media sync ([scripts/deploy_media.py](scripts/deploy_media.py)) runs
+`scripts/build_media.py`, compares what `media/manifest.json` references against the
+volume, and prints an estimate before uploading anything:
+
+```
+==> Upload estimate
+    new directories : 2 (312 files, 240.1 MB), one upload call each
+    changed files   : 5 (3.2 MB)
+    to delete       : 1
+    total to upload : 317 files, 243.3 MB (site media is 251.0 MB)
+==> Uploading with 6 parallel upload(s)
+[██████████░░░░░░░░░░░░░░░░░░]  36%  114/317 files  88.0 MB/243.3 MB  1m05s  ETA 1m52s  derived/web/DSCF1801.jpg
+```
+
+Only the resized copies and route lines are uploaded (or the originals when `sips` is
+unavailable); RAW files, videos and unreferenced originals never leave your machine. A file
+is uploaded when it is new, has a different size, or is newer than the volume's copy. A
+directory that does not exist on the volume yet goes up in a single call, which is far faster
+than the roughly five seconds of connection overhead each per-file call costs (pass
+`--no-bulk` to `deploy_media.py` for exact per-file progress instead). The manifest is
+uploaded last and only if everything else succeeded, and files no longer referenced are
+deleted afterwards, so the site never points at a missing file. `DEPLOY_PARALLEL` sets the
+number of concurrent uploads (default 6). Uploads go through Railway's SSH file transfer,
+which is why the CLI needs an SSH key registered with `railway ssh keys add`.
+
+### One-time setup on a new machine
+
+```bash
+brew install railway && railway login && railway link
+```
+
+```bash
+ssh-keygen -t ed25519 && railway ssh keys add
+```
+
+```bash
+pip install -r requirements.txt   # railway_sdk, for `railway config plan / apply`
+```
+
+To change infrastructure (volume size, healthcheck, region, replicas), edit
+`.railway/railway.py`, then run `railway config plan` and `railway config apply`.
+Because the service owns a volume it runs as a single replica; a code deploy restarts the
+container, so expect a few seconds of downtime per deploy. Media syncs do not restart it.
+
 ## How captions and places are derived
 
 Each photo's caption is, in order of precedence: its row in `exif.csv`, then its EXIF

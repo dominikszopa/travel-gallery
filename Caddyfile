@@ -1,0 +1,24 @@
+{
+	admin off
+	auto_https off
+}
+
+:{$PORT:8080} {
+	root * /srv
+	encode zstd gzip
+	header -Server
+
+	# The page and the manifest change on every deploy / media sync: always revalidate.
+	@fresh path / /index.html /support.js /media/manifest.json
+	header @fresh Cache-Control "no-cache"
+
+	# Derived images and route lines are regenerated in place under the same names,
+	# so cache them for a day rather than forever.
+	@media {
+		path /media/*
+		not path /media/manifest.json
+	}
+	header @media Cache-Control "public, max-age=86400"
+
+	file_server
+}

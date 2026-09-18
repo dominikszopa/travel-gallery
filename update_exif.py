@@ -2,7 +2,7 @@
 """Update EXIF data of photos and videos in media/photos/ using metadata from media/exif.csv.
 
 Updates GPS coordinates, location, and description fields.
-Supports JPEG (via piexif) and MP4 (via mutagen).
+Supports JPEG (via piexif) and MP4 / MOV (via mutagen).
 
 Usage:
     python3 update_exif.py              # dry-run (default)
@@ -105,7 +105,7 @@ def update_photo(filepath, lat, lon, location, description, dry_run=True):
 
 
 def update_mp4(filepath, lat, lon, location, description, dry_run=True):
-    """Update metadata for a single MP4 file."""
+    """Update metadata for a single MP4 / MOV file (©xyz, ©des, ©cmt; scripts/build_media.py reads them)."""
     changes = []
 
     mp4 = MP4(filepath)
@@ -185,7 +185,7 @@ def main():
                 continue
 
             ext = os.path.splitext(filename)[1].lower()
-            if ext == ".mp4":
+            if ext in (".mp4", ".mov"):
                 if update_mp4(filepath, lat, lon, location, description, dry_run):
                     updated += 1
             else:

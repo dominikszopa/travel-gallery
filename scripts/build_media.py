@@ -3,20 +3,25 @@
 
 Inputs  (hand-managed):
   media/photos/*.jpg        original photos (EXIF date, GPS, camera, description are read)
+  media/photos/*.mp4|.mov   original videos (date, GPS, camera, description are read from the
+                            MP4/QuickTime metadata, as written by phones or by update_exif.py)
   media/routes/*.kmz        Google My Maps exports, one per trip
-  media/exif.csv            optional sidecar: a "Filename" and a "Description" column per photo
+  media/exif.csv            optional sidecar: a "Filename" and a "Description" column per file
 
-Captions come from, in order of precedence: exif.csv, the photo's own EXIF ImageDescription,
-and finally the computed place name.
+Captions come from, in order of precedence: exif.csv, the file's own description tag
+(EXIF ImageDescription, or the MP4 description/comment), and finally the computed place name.
 
 Outputs (generated, safe to delete):
-  media/derived/web/*.jpg   viewer-size copies  (max 2000 px)
+  media/derived/web/*.jpg   viewer-size copies  (max 2000 px); for videos, the poster frame
+  media/derived/web/*.mp4   H.264 transcodes of videos that are large or not web-playable
   media/derived/thumb/*.jpg gallery/pin copies  (max 640 px)
   media/derived/routes/*.json  simplified route lines + waypoints per trip
   media/manifest.json       what the page fetches
 
-Pure standard library. Resizing uses `sips` (macOS); without it the page falls
-back to the originals.
+Pure standard library. Photos are resized with `sips` (macOS); without it the page falls
+back to the originals. Videos use `ffmpeg` when it is installed, otherwise the macOS
+built-ins `qlmanage` (poster frame) and `avconvert` (transcode); with neither, a video is
+served as-is with no poster.
 
 Usage:  python3 scripts/build_media.py [--force]
 """
@@ -30,8 +35,9 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,7 +45,11 @@ MEDIA = ROOT / "media"
 PHOTOS = MEDIA / "photos"
 ROUTES = MEDIA / "routes"
 DERIVED = MEDIA / "derived"
+IMAGE_EXT, VIDEO_EXT = (".jpg", ".jpeg"), (".mp4", ".mov")
 WEB_MAX, THUMB_MAX = 2000, 640
+VIDEO_MAX_PX = 1920    # a video wider or taller than this is transcoded down to fit (1080p)
+VIDEO_MAX_MB = 40      # ... as is one whose original is bigger than this, or that is not H.264 in an .mp4
+POSTER_AT = 1.0        # seconds into a clip for its poster frame (skips the black first frame)
 SIMPLIFY_DEG = 0.0015  # ~150 m; keeps route JSON small
 NEAR_KM = 25           # farther than this from a waypoint -> "Near X"
 FAR_KM = 120           # farther than this from any waypoint/city -> "Between A and B" along the route
@@ -434,18 +444,273 @@ def assign_trips(photos, routes):
 
 # --------------------------------------------------------------------------- images
 
-def resize(src: Path, dst: Path, max_px: int) -> bool:
-    if not shutil.which("sips"):
-        return False
+def resize(src: Path, dst: Path, max_px: int, ffmpeg_ok: bool = False) -> bool:
+    """JPEG copy of src no larger than max_px, via sips. ffmpeg_ok allows ffmpeg where there is no sips
+    (Linux); it is only right for images without EXIF orientation, i.e. the video posters."""
     if dst.exists() and not FORCE and dst.stat().st_mtime >= src.stat().st_mtime:
         return True
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run(["sips", "-Z", str(max_px), "-s", "format", "jpeg", "-s", "formatOptions", "82",
-                        str(src), "--out", str(dst)], capture_output=True, text=True)
+    if shutil.which("sips"):
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run(["sips", "-Z", str(max_px), "-s", "format", "jpeg", "-s", "formatOptions", "82",
+                            str(src), "--out", str(dst)], capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"  ! sips failed for {src.name}: {r.stderr.strip()}", file=sys.stderr)
+            return False
+        return True
+    if ffmpeg_ok and shutil.which("ffmpeg"):
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        scale = f"scale='min({max_px},iw)':'min({max_px},ih)':force_original_aspect_ratio=decrease"
+        return _run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vf", scale, "-q:v", "3", str(dst)], src.name)
+    return False
+
+
+# --------------------------------------------------------------------------- video metadata (MP4 / QuickTime)
+
+MAC_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
+# Apple 'mdta' keys and iTunes/3GPP-style atoms -> our field names. update_exif.py writes ©xyz / ©des / ©cmt.
+META_KEYS = {
+    "com.apple.quicktime.location.iso6709": "gps", "\xa9xyz": "gps",
+    "com.apple.quicktime.creationdate": "day", "\xa9day": "day",
+    "com.apple.quicktime.make": "make", "com.android.manufacturer": "make",
+    "com.apple.quicktime.model": "model", "com.android.model": "model",
+    "com.apple.quicktime.description": "description", "\xa9des": "description",
+    "com.apple.quicktime.comment": "comment", "\xa9cmt": "comment",
+    "com.android.capture.fps": "fps",
+}
+WEB_CODECS = {"avc1", "avc3"}  # H.264; everything else (HEVC, AV1, ProRes...) is transcoded
+
+
+def _boxes(buf: bytes, start: int = 0):
+    """Yield (type, payload) for the boxes laid out back to back in buf[start:]."""
+    off, end = start, len(buf)
+    while off + 8 <= end:
+        size, typ = struct.unpack(">I4s", buf[off:off + 8])
+        hdr = 8
+        if size == 1:
+            size, hdr = struct.unpack(">Q", buf[off + 8:off + 16])[0], 16
+        elif size == 0:
+            size = end - off
+        if size < hdr:
+            break
+        yield typ.decode("latin-1"), buf[off + hdr:off + size]
+        off += size
+
+
+def _find(buf: bytes, path: str) -> bytes | None:
+    """Payload of the first box at a slash-separated path inside buf, e.g. 'mdia/minf/stbl/stsd'."""
+    head, _, rest = path.partition("/")
+    for typ, body in _boxes(buf):
+        if typ == head:
+            return _find(body, rest) if rest else body
+    return None
+
+
+def _read_moov(path: Path) -> bytes | None:
+    """Payload of the top-level 'moov' box, found by seeking over the (huge) 'mdat'."""
+    with path.open("rb") as fh:
+        while True:
+            head = fh.read(8)
+            if len(head) < 8:
+                return None
+            size, typ = struct.unpack(">I4s", head)
+            hdr = 8
+            if size == 1:
+                size, hdr = struct.unpack(">Q", fh.read(8))[0], 16
+            elif size == 0:  # box runs to the end of the file
+                size = path.stat().st_size - fh.tell() + hdr
+            if size < hdr:
+                return None
+            if typ == b"moov":
+                return fh.read(size - hdr)
+            fh.seek(size - hdr, 1)
+
+
+def _meta_items(meta: bytes) -> dict:
+    """{key: value} from a 'meta' box: Apple 'mdta' keys or iTunes '©xxx' atoms, each holding a 'data' box."""
+    if meta[4:8] != b"hdlr":  # ISO-style meta is a full box (version/flags first); QuickTime's is not
+        meta = meta[4:]
+    keys, items = [], {}
+    for typ, body in _boxes(meta):
+        if typ == "keys":  # entries: size, namespace ('mdta'), name
+            keys = [name.decode("utf-8", "replace") for _, name in _boxes(body, 8)]
+        elif typ == "ilst":
+            for tag, entry in _boxes(body):
+                data = _find(entry, "data")
+                if data is None or len(data) < 8:
+                    continue
+                kind, raw = struct.unpack(">I", data[:4])[0] & 0xFFFFFF, data[8:]
+                if kind in (0, 1):
+                    val = raw.decode("utf-8", "replace").strip("\0 ")
+                elif kind == 23 and len(raw) >= 4:
+                    val = struct.unpack(">f", raw[:4])[0]
+                else:
+                    continue
+                idx = struct.unpack(">I", tag.encode("latin-1"))[0]  # mdta entries are numbered into 'keys'
+                items[(keys[idx - 1] if 0 < idx <= len(keys) else tag).lower()] = val
+    return items
+
+
+def _udta_text(body: bytes) -> str:
+    """Text of a 3GPP-style user-data atom (2-byte length, 2-byte language, string), as Android writes ©xyz."""
+    n = struct.unpack(">H", body[:2])[0] if len(body) >= 4 else 0
+    raw = body[4:4 + n] if n and 4 + n <= len(body) else body
+    return raw.decode("utf-8", "replace").strip("\0 ")
+
+
+def _video_track(trak: bytes, info: dict) -> None:
+    """Fill w/h (as displayed, i.e. after the track's rotation matrix) and codec from the video track."""
+    hdlr, tkhd = _find(trak, "mdia/hdlr"), _find(trak, "tkhd")
+    if not hdlr or hdlr[8:12] != b"vide" or not tkhd:
+        return
+    m = 52 if tkhd[0] == 1 else 40  # matrix offset (64-bit times in version 1)
+    a, b, _, c, d = struct.unpack(">5i", tkhd[m:m + 20])
+    w, h = (round(v / 65536) for v in struct.unpack(">II", tkhd[m + 36:m + 44]))
+    if a == 0 and d == 0:  # rotated 90° or 270°: the matrix swaps the axes
+        w, h = h, w
+    if w and h:
+        info["w"], info["h"] = w, h
+    stsd = _find(trak, "mdia/minf/stbl/stsd")
+    if stsd and len(stsd) >= 16:
+        info["codec"] = stsd[12:16].decode("latin-1")
+
+
+def _video_datetime(day: str | None, utc: datetime | None, lon: float | None) -> datetime | None:
+    """Wall-clock capture time, like EXIF gives for photos. A creation-date tag carries local time;
+    the movie header only has UTC, which is shifted by the zone the longitude implies (or this
+    machine's zone when the clip has no GPS)."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})", day or "")
+    if m:
+        return datetime(*map(int, m.groups()))
+    if utc:
+        local = utc + timedelta(hours=round(lon / 15)) if lon is not None else utc.astimezone()
+        return local.replace(tzinfo=None)
+    return None
+
+
+def read_video_meta(path: Path) -> dict:
+    """Return {dt, lat, lon, alt, w, h, codec, duration, fps, make, model, description} from the headers."""
+    moov = _read_moov(path)
+    info: dict = {}
+    if not moov:
+        return info
+    tags: dict = {}
+    for typ, body in _boxes(moov):
+        if typ == "mvhd":
+            ct, _, ts, dur = struct.unpack(">QQIQ", body[4:32]) if body[0] == 1 else struct.unpack(">IIII", body[4:20])
+            if ts and dur:
+                info["duration"] = dur / ts
+            if ct:
+                info["utc"] = MAC_EPOCH + timedelta(seconds=ct)
+        elif typ == "trak":
+            _video_track(body, info)
+        elif typ == "meta":
+            tags.update(_meta_items(body))
+        elif typ == "udta":
+            for sub, b in _boxes(body):
+                if sub == "meta":
+                    tags.update(_meta_items(b))
+                elif sub in META_KEYS:
+                    tags.setdefault(sub, _udta_text(b))
+    fields: dict = {}
+    for k, v in tags.items():
+        if META_KEYS.get(k) and v not in (None, ""):
+            fields.setdefault(META_KEYS[k], v)
+    m = re.match(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)?", str(fields.get("gps", "")).strip())
+    if m:
+        lat, lon = float(m.group(1)), float(m.group(2))
+        if (lat, lon) != (0.0, 0.0):
+            info["lat"], info["lon"] = lat, lon
+            if m.group(3):
+                info["alt"] = float(m.group(3))
+    for k in ("make", "model", "fps"):
+        if k in fields:
+            info[k] = fields[k]
+    info["description"] = clean_description(fields.get("description") or fields.get("comment") or "")
+    info["dt"] = _video_datetime(fields.get("day"), info.get("utc"), info.get("lon"))
+    return info
+
+
+def fmt_duration(secs: float) -> str:
+    t = int(round(secs))
+    return f"{t // 60}:{t % 60:02d}"
+
+
+def video_line(e: dict) -> str:
+    parts = []
+    cam = camera_name(str(e.get("make", "")), str(e.get("model", "")))
+    if cam:
+        parts.append(cam)
+    if e.get("w") and e.get("h"):
+        parts.append(f"{e['w']}×{e['h']}")
+    if e.get("fps"):
+        parts.append(f"{round(e['fps'])} fps")
+    if e.get("duration"):
+        parts.append(fmt_duration(e["duration"]))
+    if e.get("alt"):
+        parts.append(f"{round(e['alt'])} m")
+    return " · ".join(parts)
+
+
+# --------------------------------------------------------------------------- video derived files
+
+def _run(cmd: list[str], label: str) -> bool:
+    r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        print(f"  ! sips failed for {src.name}: {r.stderr.strip()}", file=sys.stderr)
+        why = ((r.stderr or r.stdout).strip().splitlines() or [f"exit {r.returncode}"])[-1]
+        print(f"  ! {cmd[0]} failed for {label}: {why}", file=sys.stderr)
+    return r.returncode == 0
+
+
+def _fresh(src: Path, dst: Path) -> bool:
+    return dst.exists() and not FORCE and dst.stat().st_mtime >= src.stat().st_mtime
+
+
+def poster_frame(src: Path, dst: Path, max_px: int, at: float) -> bool:
+    """Write one frame of the video as a JPEG no larger than max_px: ffmpeg, else Quick Look (macOS)."""
+    if _fresh(src, dst):
+        return True
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if shutil.which("ffmpeg"):
+        scale = f"scale='min({max_px},iw)':'min({max_px},ih)':force_original_aspect_ratio=decrease"
+        ok = _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{at:.2f}", "-i", str(src),
+                   "-frames:v", "1", "-vf", scale, "-q:v", "3", str(dst)], src.name)
+        return ok and dst.exists()
+    if shutil.which("qlmanage") and shutil.which("sips"):
+        with tempfile.TemporaryDirectory() as tmp:
+            _run(["qlmanage", "-t", "-s", str(max_px), "-o", tmp, str(src)], src.name)
+            png = next(Path(tmp).glob("*.png"), None)
+            if png is None:
+                print(f"  ! qlmanage produced no frame for {src.name}", file=sys.stderr)
+                return False
+            return _run(["sips", "-Z", str(max_px), "-s", "format", "jpeg", "-s", "formatOptions", "82",
+                         str(png), "--out", str(dst)], src.name)
+    return False
+
+
+def needs_transcode(src: Path, e: dict) -> bool:
+    too_big = max(e.get("w") or 0, e.get("h") or 0) > VIDEO_MAX_PX or src.stat().st_size > VIDEO_MAX_MB * 1024 * 1024
+    return too_big or src.suffix.lower() != ".mp4" or e.get("codec") not in WEB_CODECS
+
+
+def transcode(src: Path, dst: Path) -> bool:
+    """H.264/AAC .mp4 fitting in VIDEO_MAX_PX, fast-start: ffmpeg, else avconvert (macOS)."""
+    if _fresh(src, dst):
+        return True
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.stem + ".part.mp4")  # never leave a half-written file under the final name
+    if shutil.which("ffmpeg"):
+        scale = f"scale='min({VIDEO_MAX_PX},iw)':'min({VIDEO_MAX_PX},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+        ok = _run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vf", scale, "-c:v", "libx264", "-preset", "medium",
+                   "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-c:a", "aac", "-b:a", "128k", str(tmp)], src.name)
+    elif shutil.which("avconvert"):
+        ok = _run(["avconvert", "--preset", "Preset1920x1080", "--source", str(src), "--output", str(tmp), "--replace"], src.name)
+    else:
         return False
-    return True
+    if ok and tmp.exists():
+        tmp.replace(dst)
+        return True
+    tmp.unlink(missing_ok=True)
+    return False
 
 
 # --------------------------------------------------------------------------- main
@@ -464,29 +729,53 @@ def main():
     print(f"routes: {len(routes)}")
 
     photos = []
+    rel = lambda q: str(q.relative_to(ROOT)).replace("\\", "/")
     for p in sorted(PHOTOS.iterdir()):
-        if p.name.startswith(".") or p.suffix.lower() not in (".jpg", ".jpeg"):
+        if p.name.startswith(".") or p.suffix.lower() not in IMAGE_EXT + VIDEO_EXT:
             continue
-        e = read_exif(p)
-        stem = p.stem
-        web = DERIVED / "web" / f"{stem}.jpg"
-        thumb = DERIVED / "thumb" / f"{stem}.jpg"
-        have_web = resize(p, web, WEB_MAX)
-        have_thumb = resize(p, thumb, THUMB_MAX)
-        rel = lambda q: str(q.relative_to(ROOT)).replace("\\", "/")
         dt = None
-        if e.get("date"):
-            try:
-                dt = datetime.strptime(e["date"], "%Y:%m:%d %H:%M:%S")
-            except ValueError:
-                pass
+        if p.suffix.lower() in VIDEO_EXT:
+            e = read_video_meta(p)
+            print(f"  video {p.name}: {'transcoding, ' if needs_transcode(p, e) else ''}poster frame...", flush=True)
+            # derived names keep the video's extension so a photo with the same stem cannot collide
+            poster = DERIVED / "web" / f"{p.name}.jpg"
+            thumb = DERIVED / "thumb" / f"{p.name}.jpg"
+            web = DERIVED / "web" / f"{p.stem}.mp4"
+            have_poster = poster_frame(p, poster, WEB_MAX, min(POSTER_AT, (e.get("duration") or 2 * POSTER_AT) / 2))
+            have_thumb = have_poster and resize(poster, thumb, THUMB_MAX, ffmpeg_ok=True)
+            have_web = needs_transcode(p, e) and transcode(p, web)
+            media = {
+                "type": "video",
+                "src": rel(web) if have_web else rel(p),
+                "poster": rel(poster) if have_poster else None,
+                "thumb": rel(thumb) if have_thumb else (rel(poster) if have_poster else None),
+                "duration": round(e["duration"], 1) if e.get("duration") else None,
+            }
+            dt = e.get("dt")
+            line = video_line(e)
+        else:
+            e = read_exif(p)
+            web = DERIVED / "web" / f"{p.stem}.jpg"
+            thumb = DERIVED / "thumb" / f"{p.stem}.jpg"
+            have_web = resize(p, web, WEB_MAX)
+            have_thumb = resize(p, thumb, THUMB_MAX)
+            media = {
+                "type": "photo",
+                "src": rel(web) if have_web else rel(p),
+                "thumb": rel(thumb) if have_thumb else (rel(web) if have_web else rel(p)),
+            }
+            if e.get("date"):
+                try:
+                    dt = datetime.strptime(e["date"], "%Y:%m:%d %H:%M:%S")
+                except ValueError:
+                    pass
+            line = exif_line(e)
         if dt is None:
             dt = datetime.fromtimestamp(p.stat().st_mtime)
         photo = {
-            "id": slugify(stem),
+            "id": slugify(p.name if media["type"] == "video" else p.stem),
             "file": p.name,
-            "src": rel(web) if have_web else rel(p),
-            "thumb": rel(thumb) if have_thumb else (rel(web) if have_web else rel(p)),
+            **media,
             "w": e.get("w"), "h": e.get("h"),
             "iso": dt.strftime("%Y-%m-%dT%H:%M:%S"),
             "date": dt.strftime("%-d %b %Y"),
@@ -494,7 +783,7 @@ def main():
             "lat": round(e["lat"], 6) if "lat" in e else None,
             "lon": round(e["lon"], 6) if "lon" in e else None,
             "alt": round(e["alt"]) if e.get("alt") else None,
-            "exif": exif_line(e),
+            "exif": line,
             "trip": None, "place": "", "caption": "",
             "_description": descriptions.get(p.name) or e.get("description", ""),
         }
@@ -538,7 +827,8 @@ def main():
 
     manifest = {"generated": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "routes": route_meta, "photos": photos}
     (MEDIA / "manifest.json").write_text(json.dumps(manifest, indent=1, ensure_ascii=False))
-    print(f"wrote media/manifest.json: {len(photos)} photos, {len(route_meta)} routes")
+    n_video = sum(ph["type"] == "video" for ph in photos)
+    print(f"wrote media/manifest.json: {len(photos) - n_video} photos, {n_video} videos, {len(route_meta)} routes")
 
 
 if __name__ == "__main__":

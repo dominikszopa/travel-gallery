@@ -28,6 +28,7 @@ Usage:  python3 scripts/build_media.py [--force]
 from __future__ import annotations
 
 import csv
+import html
 import json
 import math
 import re
@@ -292,17 +293,23 @@ def _dp(points, tol):
     return [p for p, k in zip(points, keep) if k]
 
 
+def _kml_text(s: str) -> str:
+    """Text content of a KML element: unwrap CDATA sections, unescape the rest."""
+    parts = re.split(r"<!\[CDATA\[(.*?)\]\]>", s, flags=re.S)
+    return "".join(p if i % 2 else html.unescape(p) for i, p in enumerate(parts)).strip()
+
+
 def parse_kmz(path: Path) -> dict:
     with zipfile.ZipFile(path) as z:
         kml_name = next(n for n in z.namelist() if n.lower().endswith(".kml"))
         kml = z.read(kml_name).decode("utf-8", "replace")
     doc_name = re.search(r"<Document>\s*<name>(.*?)</name>", kml, re.S)
-    name = (doc_name.group(1).strip() if doc_name else path.stem)
+    name = (_kml_text(doc_name.group(1)) if doc_name else path.stem)
     lines, waypoints, seen = [], [], set()
     for m in re.finditer(r"<Placemark>(.*?)</Placemark>", kml, re.S):
         body = m.group(1)
         nm = re.search(r"<name>(.*?)</name>", body, re.S)
-        nm = (nm.group(1).strip() if nm else "")
+        nm = (_kml_text(nm.group(1)) if nm else "")
         cm = re.search(r"<coordinates>(.*?)</coordinates>", body, re.S)
         if not cm:
             continue

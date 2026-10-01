@@ -4,7 +4,7 @@
 Inputs  (hand-managed):
   media/photos/*.jpg        original photos (EXIF date, GPS, camera, description are read)
   media/photos/*.mp4|.mov   original videos (date, GPS, camera, description are read from the
-                            MP4/QuickTime metadata, as written by phones or by update_exif.py)
+                            MP4/QuickTime metadata, as written by phones or by scripts/update_exif.py)
   media/routes/*.kmz        Google My Maps exports, one per trip
   media/exif.csv            optional sidecar: a "Filename" and a "Description" column per file
 
@@ -126,7 +126,7 @@ def _read_ifd(buf: bytes, off: int, end: str) -> dict:
 
 
 def read_exif(path: Path) -> dict:
-    """Return {date, lat, lon, alt, make, model, focal, fnumber, exposure, iso, orientation, w, h}."""
+    """Return {date, lat, lon, alt, make, model, description, place, focal, fnumber, exposure, iso, orientation, w, h}."""
     data = path.read_bytes()
     info: dict = {}
     if data[:2] != b"\xff\xd8":
@@ -162,8 +162,8 @@ def _parse_tiff(t: bytes) -> dict:
         "make": ifd0.get(0x010F, ""),
         "model": ifd0.get(0x0110, ""),
         "orientation": ifd0.get(0x0112, 1),
-        "description": clean_description(ifd0.get(0x010E, "")),
     }
+    out["description"], out["place"] = split_description(ifd0.get(0x010E, ""))
     if 0x8769 in ifd0:
         ex = _read_ifd(t, ifd0[0x8769], end)
         out["date"] = ex.get(0x9003) or ex.get(0x9004)
@@ -195,25 +195,30 @@ def _parse_tiff(t: bytes) -> dict:
 PLACEHOLDER_DESCRIPTIONS = {"olympus digital camera", "sony dsc", "default", "exif_jpeg_picture", "digital camera"}
 
 
-def clean_description(raw) -> str:
-    """Turn an EXIF ImageDescription into caption text, or '' if it is camera noise.
+def split_description(raw) -> tuple[str, str]:
+    """Split an EXIF ImageDescription into (caption, place), either '' if absent or camera noise.
 
     Cameras fill the tag with placeholders ("OLYMPUS DIGITAL CAMERA") or binary tuning
-    blobs (Samsung); real captions written by photo tools often end in " - <place>",
-    which the page already shows separately, so that suffix is dropped.
+    blobs (Samsung); real captions written by photo tools (and update_exif.py) often end
+    in " - <place>", which is split off as the place.
     """
     if not isinstance(raw, str):
-        return ""
+        return "", ""
     text = " ".join(raw.split())
     if not text or text.lower() in PLACEHOLDER_DESCRIPTIONS or text.upper().startswith("DCIM"):
-        return ""
+        return "", ""
     readable = sum(c.isalpha() or c.isspace() for c in text) / len(text)
     if readable < 0.7 or not any(c.isalpha() for c in text):
-        return ""
+        return "", ""
     head, sep, tail = text.rpartition(" - ")
     if sep and head and tail and len(tail) <= 60 and len(tail.split()) <= 6:
-        text = head.strip()
-    return text
+        return head.strip(), tail.strip()
+    return text, ""
+
+
+def clean_description(raw) -> str:
+    """Caption text from an EXIF ImageDescription; the page shows the place separately, so it is dropped."""
+    return split_description(raw)[0]
 
 
 BRANDS = {"olympus imaging corp.": "Olympus", "olympus corporation": "Olympus", "sony": "Sony", "lge": "LG",
@@ -467,7 +472,7 @@ def resize(src: Path, dst: Path, max_px: int, ffmpeg_ok: bool = False) -> bool:
 # --------------------------------------------------------------------------- video metadata (MP4 / QuickTime)
 
 MAC_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
-# Apple 'mdta' keys and iTunes/3GPP-style atoms -> our field names. update_exif.py writes ©xyz / ©des / ©cmt.
+# Apple 'mdta' keys and iTunes/3GPP-style atoms -> our field names. scripts/update_exif.py writes ©xyz / ©des / ©cmt.
 META_KEYS = {
     "com.apple.quicktime.location.iso6709": "gps", "\xa9xyz": "gps",
     "com.apple.quicktime.creationdate": "day", "\xa9day": "day",
@@ -588,7 +593,7 @@ def _video_datetime(day: str | None, utc: datetime | None, lon: float | None) ->
 
 
 def read_video_meta(path: Path) -> dict:
-    """Return {dt, lat, lon, alt, w, h, codec, duration, fps, make, model, description} from the headers."""
+    """Return {dt, lat, lon, alt, w, h, codec, duration, fps, make, model, description, place} from the headers."""
     moov = _read_moov(path)
     info: dict = {}
     if not moov:
@@ -625,7 +630,7 @@ def read_video_meta(path: Path) -> dict:
     for k in ("make", "model", "fps"):
         if k in fields:
             info[k] = fields[k]
-    info["description"] = clean_description(fields.get("description") or fields.get("comment") or "")
+    info["description"], info["place"] = split_description(fields.get("description") or fields.get("comment") or "")
     info["dt"] = _video_datetime(fields.get("day"), info.get("utc"), info.get("lon"))
     return info
 

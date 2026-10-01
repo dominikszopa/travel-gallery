@@ -5,8 +5,8 @@ Updates GPS coordinates, location, and description fields.
 Supports JPEG (via piexif) and MP4 / MOV (via mutagen).
 
 Usage:
-    python3 update_exif.py              # dry-run (default)
-    python3 update_exif.py --write      # actually write changes
+    python3 scripts/update_exif.py              # dry-run (default)
+    python3 scripts/update_exif.py --write      # actually write changes
 """
 
 import csv
@@ -18,8 +18,8 @@ import piexif
 from mutagen.mp4 import MP4
 from PIL import Image
 
-PHOTOS_DIR = os.path.join(os.path.dirname(__file__), "media", "photos")
-CSV_PATH = os.path.join(os.path.dirname(__file__), "media", "exif.csv")
+PHOTOS_DIR = os.path.join(os.path.dirname(__file__), "..", "media", "photos")
+CSV_PATH = os.path.join(os.path.dirname(__file__), "..", "media", "exif.csv")
 
 
 def decimal_to_dms(decimal):

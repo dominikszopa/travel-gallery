@@ -30,7 +30,7 @@ working gallery you need to supply:
 | File | Required | Source |
 |------|----------|--------|
 | `media/photos/*.jpg` | yes | Your photos. Only `.jpg`/`.jpeg` are picked up; RAW files can sit alongside them and are ignored. |
-| `media/photos/*.mp4`, `*.mov` | no | Your videos. Date, GPS and description are read from the file's own metadata (phones write these; `update_exif.py` can add them from the CSV). Other video formats are ignored. |
+| `media/photos/*.mp4`, `*.mov` | no | Your videos. Date, GPS and description are read from the file's own metadata (phones write these; `scripts/update_exif.py` can add them from the CSV). Other video formats are ignored. |
 | `media/routes/*.kmz` | yes | One per trip. Export from Google My Maps (⋮ → *Export to KML/KMZ*), or zip a hand-written KML like [examples/Example Trip.kml](examples/Example%20Trip.kml). |
 | `media/exif.csv` | no | Caption / GPS sidecar. Copy [examples/exif.csv](examples/exif.csv) and edit. |
 
@@ -47,9 +47,21 @@ never edit them by hand.
    |--------|---------|-------|
    | `Filename` | both scripts | Must match the file in `media/photos/` exactly (photo or video). Rows with an empty `Filename` are skipped (handy for tracking RAWs you haven't exported). |
    | `Description` | both scripts | The caption. Takes precedence over the photo's EXIF `ImageDescription`. |
-   | `GPS Coordinates` | `update_exif.py` | `"lat, lon"` in decimal degrees. |
-   | `Location` | `update_exif.py` | Free-text place name written into EXIF. |
+   | `GPS Coordinates` | `scripts/update_exif.py` | `"lat, lon"` in decimal degrees. |
+   | `Location` | `scripts/update_exif.py` | Free-text place name written into EXIF. |
    | `RAW filename`, `Date Taken`, `Camera Model`, `Tags`, `Was Edited` | neither | Bookkeeping only; keep or drop as you like. |
+
+   To start from what the files already carry, pre-populate the CSV from their metadata
+   (date, place, GPS, description, camera). It only adds rows for files that have none and
+   fills empty cells, so it never overwrites what you've typed:
+
+   ```bash
+   python3 scripts/populate_exif_csv.py          # dry run — shows what would be added
+   ```
+
+   ```bash
+   python3 scripts/populate_exif_csv.py --write  # actually writes media/exif.csv
+   ```
 
 3. **(Optional) Write the sidecar into the files.** If your photos lack GPS or a description
    in EXIF, push the CSV values into the files themselves so the build can read them:
@@ -59,11 +71,11 @@ never edit them by hand.
    ```
 
    ```bash
-   python3 update_exif.py          # dry run — shows what would change
+   python3 scripts/update_exif.py          # dry run — shows what would change
    ```
 
    ```bash
-   python3 update_exif.py --write  # actually writes JPEG EXIF / MP4 tags
+   python3 scripts/update_exif.py --write  # actually writes JPEG EXIF / MP4 tags
    ```
 
 4. **Build.** Generates resized copies, video posters and transcodes, simplified route lines
@@ -186,12 +198,12 @@ as they are opened or swiped to. Swiping and tapping for details work on the spa
 the player.
 
 The build reads from the container metadata, in the same places phones and
-`update_exif.py` write it:
+`scripts/update_exif.py` write it:
 
 - **Date** — the `©day` / `com.apple.quicktime.creationdate` tag when present (local time,
   like EXIF). Otherwise the movie header's creation time, which is UTC, shifted to the time
   zone the clip's longitude implies (or this machine's zone if it has no GPS).
-- **GPS** — ISO 6709 in `©xyz` (Android, `update_exif.py`) or
+- **GPS** — ISO 6709 in `©xyz` (Android, `scripts/update_exif.py`) or
   `com.apple.quicktime.location.ISO6709` (iPhone).
 - **Camera, size, length** — make/model keys, the video track's dimensions (rotation
   applied) and the movie duration, shown in the viewer's detail line.

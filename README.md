@@ -39,6 +39,13 @@ never edit them by hand.
 
 ## Workflow
 
+Every command below is also available from an interactive menu, which asks before anything
+that writes to your files or the live site:
+
+```bash
+./menu.sh
+```
+
 1. **Add media.** Drop photos and videos into `media/photos/` and one KMZ per trip into `media/routes/`.
 
 2. **(Optional) Fill in `media/exif.csv`.** Start from `examples/exif.csv`. The columns are:

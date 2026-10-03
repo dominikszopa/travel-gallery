@@ -177,7 +177,9 @@ class Component extends DCLogic {
   componentWillUnmount() { window.removeEventListener('keydown', this.onKey); if (this.map) this.map.remove(); }
 
   loadManifest() {
-    fetch(MANIFEST_URL).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(m => {
+    // always revalidate: the manifest is rewritten in place, and servers without Cache-Control (python -m http.server)
+    // let the browser reuse a stale copy whose pins and photos no longer match media/
+    fetch(MANIFEST_URL, { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(m => {
       const photos = (m.photos || []).map(p => ({
         ...p,
         type: p.type || 'photo',
@@ -214,7 +216,9 @@ class Component extends DCLogic {
   }
 
   boot(tries = 0) {
-    if (!window.maplibregl || !this.mapEl) {
+    // wait for the container to be laid out: built at 0×0, MapLibre falls back to a 400×300 canvas and skips the
+    // ResizeObserver's first callback, so the globe stays small while the pins are placed for the full container
+    if (!window.maplibregl || !this.mapEl || !this.mapEl.clientWidth || !this.mapEl.clientHeight) {
       if (tries < 200) setTimeout(() => this.boot(tries + 1), 60);
       return;
     }
@@ -248,6 +252,7 @@ class Component extends DCLogic {
     map.touchZoomRotate.disableRotation();
 
     map.on('load', () => {
+      map.resize();
       try {
         map.addLayer({ id: 'relief', type: 'color-relief', source: 'dem',
           paint: { 'color-relief-color': ['interpolate', ['linear'], ['elevation'], ...RAMPS[theme]], 'color-relief-opacity': 1 } });
@@ -345,7 +350,10 @@ class Component extends DCLogic {
   addPins() {
     this.markers = this.state.photos.map((p, i) => {
       if (p.lat == null || p.lon == null) return null;
-      const el = document.createElement('div');
+      // the Marker element gets maplibre's position:absolute and an inline transform on every frame, so the pin's own
+      // positioning, hover scale and transition live on an inner element where they can't fight it
+      const marker = document.createElement('div');
+      const el = marker.appendChild(document.createElement('div'));
       el.className = 'om-pin';
       if (p.thumb) {
         const img = document.createElement('img');
@@ -358,7 +366,7 @@ class Component extends DCLogic {
         el.appendChild(badge);
       }
       el.addEventListener('click', (ev) => { ev.stopPropagation(); this.open(i); });
-      return new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -5] }).setLngLat([p.lon, p.lat]).addTo(this.map);
+      return new maplibregl.Marker({ element: marker, anchor: 'bottom', offset: [0, -5] }).setLngLat([p.lon, p.lat]).addTo(this.map);
     });
   }
 

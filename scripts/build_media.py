@@ -6,7 +6,7 @@ Inputs  (hand-managed):
   media/photos/*.mp4|.mov   original videos (date, GPS, camera, description are read from the
                             MP4/QuickTime metadata, as written by phones or by scripts/update_exif.py)
   media/routes/*.kmz        Google My Maps exports, one per trip
-  media/exif.csv            optional sidecar: a "Filename" and a "Description" column per file
+  media/exif.csv            optional sidecar: a "Filename" column plus "Description" and "Location" per file
 
 Captions come from, in order of precedence: exif.csv, the file's own description tag
 (EXIF ImageDescription, or the MP4 description/comment), and finally the computed place name.
@@ -728,7 +728,7 @@ def transcode(src: Path, dst: Path) -> bool:
 # --------------------------------------------------------------------------- main
 
 def main():
-    descriptions = {}
+    descriptions, locations = {}, {}
     csv_file = MEDIA / "exif.csv"
     if csv_file.exists():
         with csv_file.open(newline="", encoding="utf-8-sig") as fh:
@@ -736,6 +736,9 @@ def main():
                 name, desc = (row.get("Filename") or "").strip(), clean_description(row.get("Description") or "")
                 if name and desc:
                     descriptions[name] = desc
+                loc = (row.get("Location") or "").strip()
+                if name and loc:
+                    locations[name] = loc
 
     routes = [parse_kmz(p) for p in sorted(ROUTES.glob("*.kmz"))]
     print(f"routes: {len(routes)}")
@@ -814,6 +817,8 @@ def main():
         elif last:
             ph["trip"] = last
     for ph in photos:
+        if ph["file"] in locations:  # a Location typed into exif.csv beats the GPS-derived name
+            ph["place"] = locations[ph["file"]]
         if not ph["place"]:
             r = next((r for r in routes if r["key"] == ph["trip"]), None)
             ph["place"] = "Location unknown · " + r["name"] if r else "Location unknown"

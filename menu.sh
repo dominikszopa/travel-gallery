@@ -52,7 +52,7 @@ ITEMS=(
 
 open_and_serve() {
   (sleep 1 && command -v open >/dev/null && open "http://localhost:$PORT/") &
-  python3 -m http.server "$PORT" --bind 127.0.0.1
+  python3 scripts/serve.py "$PORT" --bind 127.0.0.1
 }
 
 show_menu() {

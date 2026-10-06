@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Update EXIF data of photos and videos in media/photos/ using metadata from media/exif.csv.
 
-Updates GPS coordinates, location, and description fields.
+Updates GPS coordinates, location, and description fields. Fields that already
+hold the correct values are left alone, and files with nothing to change are not rewritten.
 Supports JPEG (via piexif) and MP4 / MOV (via mutagen).
 
 Usage:
@@ -45,6 +46,29 @@ def parse_gps(gps_string):
         return None, None
 
 
+def dms_to_decimal(dms, ref):
+    """Convert EXIF (degrees, minutes, seconds) rationals and a ref (N/S/E/W) to decimal degrees."""
+    try:
+        d, m, sec = (num / den for num, den in dms)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    value = d + m / 60 + sec / 3600
+    return -value if ref in (b"S", b"W") else value
+
+
+def gps_matches(gps_ifd, lat, lon):
+    """Return True if the existing GPS IFD already holds lat/lon (within ~0.1 m)."""
+    existing_lat = dms_to_decimal(
+        gps_ifd.get(piexif.GPSIFD.GPSLatitude), gps_ifd.get(piexif.GPSIFD.GPSLatitudeRef)
+    )
+    existing_lon = dms_to_decimal(
+        gps_ifd.get(piexif.GPSIFD.GPSLongitude), gps_ifd.get(piexif.GPSIFD.GPSLongitudeRef)
+    )
+    if existing_lat is None or existing_lon is None:
+        return False
+    return abs(existing_lat - lat) < 1e-6 and abs(existing_lon - lon) < 1e-6
+
+
 def build_gps_ifd(lat, lon):
     """Build EXIF GPS IFD dict from lat/lon floats."""
     gps_ifd = {
@@ -70,7 +94,7 @@ def update_photo(filepath, lat, lon, location, description, dry_run=True):
 
     changes = []
 
-    if lat is not None and lon is not None:
+    if lat is not None and lon is not None and not gps_matches(exif_dict.get("GPS") or {}, lat, lon):
         exif_dict["GPS"] = build_gps_ifd(lat, lon)
         changes.append(f"GPS: {lat}, {lon}")
 
@@ -83,11 +107,17 @@ def update_photo(filepath, lat, lon, location, description, dry_run=True):
 
     if desc_parts:
         full_desc = " - ".join(desc_parts)
-        exif_dict["0th"][piexif.ImageIFD.ImageDescription] = full_desc.encode("utf-8")
-        changes.append(f"Description: {full_desc[:60]}...")
-
+        desc_bytes = full_desc.encode("utf-8")
         # Also write UserComment in Exif IFD for broader compatibility
-        exif_dict["Exif"][piexif.ExifIFD.UserComment] = encode_user_comment(full_desc)
+        comment_bytes = encode_user_comment(full_desc)
+
+        if (
+            exif_dict["0th"].get(piexif.ImageIFD.ImageDescription) != desc_bytes
+            or exif_dict["Exif"].get(piexif.ExifIFD.UserComment) != comment_bytes
+        ):
+            exif_dict["0th"][piexif.ImageIFD.ImageDescription] = desc_bytes
+            exif_dict["Exif"][piexif.ExifIFD.UserComment] = comment_bytes
+            changes.append(f"Description: {full_desc[:60]}...")
 
     if not changes:
         return False
@@ -115,8 +145,9 @@ def update_mp4(filepath, lat, lon, location, description, dry_run=True):
         lat_sign = "+" if lat >= 0 else ""
         lon_sign = "+" if lon >= 0 else ""
         iso6709 = f"{lat_sign}{lat:.6f}{lon_sign}{lon:.6f}/"
-        mp4["\xa9xyz"] = [iso6709]
-        changes.append(f"GPS: {lat}, {lon}")
+        if mp4.get("\xa9xyz") != [iso6709]:
+            mp4["\xa9xyz"] = [iso6709]
+            changes.append(f"GPS: {lat}, {lon}")
 
     desc_parts = []
     if description:
@@ -126,9 +157,10 @@ def update_mp4(filepath, lat, lon, location, description, dry_run=True):
 
     if desc_parts:
         full_desc = " - ".join(desc_parts)
-        mp4["\xa9des"] = [full_desc]
-        mp4["\xa9cmt"] = [full_desc]
-        changes.append(f"Description: {full_desc[:60]}...")
+        if mp4.get("\xa9des") != [full_desc] or mp4.get("\xa9cmt") != [full_desc]:
+            mp4["\xa9des"] = [full_desc]
+            mp4["\xa9cmt"] = [full_desc]
+            changes.append(f"Description: {full_desc[:60]}...")
 
     if not changes:
         return False
@@ -157,6 +189,7 @@ def main():
         sys.exit(1)
 
     updated = 0
+    unchanged = 0
     skipped = 0
     not_found = 0
 
@@ -185,14 +218,16 @@ def main():
                 continue
 
             ext = os.path.splitext(filename)[1].lower()
-            if ext in (".mp4", ".mov"):
-                if update_mp4(filepath, lat, lon, location, description, dry_run):
-                    updated += 1
+            update = update_mp4 if ext in (".mp4", ".mov") else update_photo
+            if update(filepath, lat, lon, location, description, dry_run):
+                updated += 1
             else:
-                if update_photo(filepath, lat, lon, location, description, dry_run):
-                    updated += 1
+                unchanged += 1
 
-    print(f"\nDone. Updated: {updated}, Skipped: {skipped}, Not found: {not_found}")
+    print(
+        f"\nDone. Updated: {updated}, Already correct: {unchanged}, "
+        f"Skipped: {skipped}, Not found: {not_found}"
+    )
 
 
 if __name__ == "__main__":

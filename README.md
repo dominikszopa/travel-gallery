@@ -101,7 +101,7 @@ that writes to your files or the live site:
 5. **Serve.** The page fetches the manifest, so it needs HTTP:
 
    ```bash
-   python3 -m http.server 8765
+   python3 scripts/serve.py 8765
    ```
 
    Then open http://localhost:8765/

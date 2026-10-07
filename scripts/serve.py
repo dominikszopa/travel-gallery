@@ -51,6 +51,9 @@ class RangeHandler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("Accept-Ranges", "bytes")
+        # Without this, browsers cache by Last-Modified heuristics and keep showing rebuilt
+        # files (manifest, route lines, the page) stale. Revalidation is a cheap 304.
+        self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
     def copyfile(self, source, outputfile):

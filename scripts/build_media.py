@@ -28,6 +28,7 @@ Usage:  python3 scripts/build_media.py [--force]
 from __future__ import annotations
 
 import csv
+import hashlib
 import html
 import json
 import math
@@ -832,11 +833,14 @@ def main():
     for r in routes:
         out = DERIVED / "routes" / f"{r['key']}.json"
         waypoints = [{k: v for k, v in w.items() if not k.startswith("_")} for w in r["waypoints"]]
-        out.write_text(json.dumps({"lines": r["lines"], "waypoints": waypoints}, separators=(",", ":")))
+        body = json.dumps({"lines": r["lines"], "waypoints": waypoints}, separators=(",", ":"))
+        out.write_text(body)
         years = sorted({ph["year"] for ph in photos if ph["trip"] == r["key"]})
         route_meta.append({
             "key": r["key"], "name": r["name"], "file": r["file"],
             "data": str(out.relative_to(ROOT)),
+            # content hash: the page appends it as ?v= so browsers drop a cached line when it changes
+            "v": hashlib.sha1(body.encode()).hexdigest()[:10],
             "from": route_endpoint(r, True), "to": route_endpoint(r, False),
             "years": years, "points": sum(len(l["coords"]) for l in r["lines"]),
         })

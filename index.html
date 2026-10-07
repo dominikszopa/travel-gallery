@@ -305,7 +305,7 @@ class Component extends DCLogic {
     const map = this.map;
     const loads = this.state.routes.map((route, i) => {
       const color = this.routeColor(i);
-      return fetch(encodePath(route.data)).then(r => r.json()).then(d => {
+      return fetch(encodePath(route.data) + (route.v ? '?v=' + route.v : '')).then(r => r.json()).then(d => {
         if (!map || !map.getStyle()) return [];
         const fc = { type: 'FeatureCollection', features: (d.lines || []).map(l => ({ type: 'Feature', properties: { name: l.name }, geometry: { type: 'LineString', coordinates: l.coords } })) };
         map.addSource('r-' + route.key, { type: 'geojson', data: fc });

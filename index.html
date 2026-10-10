@@ -39,10 +39,6 @@
 
   <div style="{{ galleryStyle }}">
     <div style="min-height:100%; padding:78px 14px 128px; box-sizing:border-box; column-width:330px; column-gap:14px;">
-      <div style="break-inside:avoid; margin:0 0 26px; column-span:all;">
-        <div style="font-family:'IBM Plex Mono',monospace; font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:#8d8880;">{{ subtitle }}</div>
-        <div style="font-size:30px; font-weight:600; letter-spacing:-.02em; margin-top:6px; color:#f2efea;">Overland</div>
-      </div>
       <sc-for list="{{ photos }}" as="p" hint-placeholder-count="3">
         <figure style="break-inside:avoid; margin:0 0 14px; display:block;">
           <div onClick="{{ p.open }}" style="position:relative; border-radius:4px; overflow:hidden; cursor:pointer; background:#14161a;">
@@ -152,7 +148,6 @@ const CITIES = [
   ['Riyadh',46.72,24.71,1],['Cairo',31.24,30.04,1],['Karachi',67.01,24.86,1],['Astrakhan',48.04,46.35,3]
 ];
 
-const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
 const fmt = (v, pos, neg) => Math.abs(v).toFixed(4) + '° ' + (v >= 0 ? pos : neg);
 const fmtDuration = (s) => { const t = Math.round(s || 0); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
 const encodePath = (p) => p.split('/').map(encodeURIComponent).join('/');
@@ -187,7 +182,7 @@ class Component extends DCLogic {
         poster: p.poster ? encodePath(p.poster) : null,
         // a video with no extractable frame has no thumbnail at all; the page draws a blank tile
         thumb: p.thumb ? encodePath(p.thumb) : (p.type === 'video' ? null : encodePath(p.src))
-      }));
+      })).reverse();  // the manifest is oldest first; the gallery and viewer show the newest first
       this.setState({ photos, routes: m.routes || [] }, () => this.applyManifest());
     }).catch(err => console.warn('Atlas: could not load ' + MANIFEST_URL + ' — run scripts/build_media.py', err));
   }
@@ -463,13 +458,6 @@ class Component extends DCLogic {
       + (active ? 'background:#f2efea; color:#14161a;' : 'background:transparent; color:#b9b3aa;');
   }
 
-  subtitle() {
-    const routes = this.state.routes;
-    if (!routes.length) return 'Loading media…';
-    const years = [...new Set(routes.flatMap(r => r.years || []))].sort();
-    const n = routes.length;
-    return (n < WORDS.length ? WORDS[n] : String(n)) + (n === 1 ? ' ride' : ' rides') + (years.length ? ' · ' + years.join(' / ') : '');
-  }
 
   renderVals() {
     const s = this.state;
@@ -503,7 +491,6 @@ class Component extends DCLogic {
         label: (r.from && r.to) ? r.from + ' → ' + r.to : r.name,
         swatch: 'width:16px; height:2px; border-radius:2px; background:' + this.routeColor(i) + ';'
       })),
-      subtitle: this.subtitle(),
 
       galleryStyle: 'position:absolute; inset:0; overflow-y:auto; -webkit-overflow-scrolling:touch; background:rgba(8,9,11,.96); backdrop-filter:blur(6px); touch-action:pan-y;'
         + 'transition:opacity .42s cubic-bezier(.2,.8,.2,1), transform .42s cubic-bezier(.2,.8,.2,1);'

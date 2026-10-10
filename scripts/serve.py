@@ -9,6 +9,7 @@ seek in a video (clicking the timeline does nothing). Production runs Caddy, whi
 import argparse
 import os
 import re
+import sys
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -68,6 +69,15 @@ class RangeHandler(SimpleHTTPRequestHandler):
             remaining -= len(chunk)
 
 
+class QuietServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # Browsers routinely hang up mid-response (seeking a video, preload="metadata" stopping
+        # once it has the header, leaving a page); that is not a server error worth a traceback.
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return
+        super().handle_error(request, client_address)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("port", nargs="?", type=int, default=8765)
@@ -75,7 +85,7 @@ def main():
     args = ap.parse_args()
     root = Path(__file__).resolve().parent.parent
     handler = partial(RangeHandler, directory=str(root))
-    with ThreadingHTTPServer((args.bind, args.port), handler) as httpd:
+    with QuietServer((args.bind, args.port), handler) as httpd:
         print(f"Serving {root} on http://{args.bind}:{args.port}/", flush=True)
         try:
             httpd.serve_forever()

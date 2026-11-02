@@ -24,6 +24,11 @@
   .maplibregl-ctrl-attrib a { color:#8d8880 !important; }
   .om-pin { position:relative; width:46px; height:46px; border-radius:999px; overflow:hidden; cursor:pointer; background:#14161a; border:1.5px solid rgba(255,255,255,.85); box-shadow:0 2px 14px rgba(0,0,0,.6); transition:transform .22s cubic-bezier(.2,.8,.2,1); }
   .om-pin:hover { transform:scale(1.14); }
+  .om-spread { position:relative; transition:transform .32s cubic-bezier(.2,.8,.2,1); }
+  .om-origin { position:absolute; left:50%; top:calc(100% + 5px); width:7px; height:7px; margin:-3.5px 0 0 -3.5px; border-radius:999px; background:#f5f1ea; box-shadow:0 0 0 1.5px rgba(6,8,11,.85); opacity:0; transition:opacity .32s; pointer-events:none; }
+  .om-origin.on { opacity:1; }
+  .om-pin-count { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; border-radius:999px; background:rgba(8,9,11,.3); color:rgba(255,255,255,.78); font:600 20px/1 'Instrument Sans',sans-serif; text-shadow:0 1px 4px rgba(0,0,0,.7); pointer-events:none; }
+  .om-pin-count:empty { display:none; }
   .om-pin img { width:100%; height:100%; object-fit:cover; display:block; }
   .om-play { display:block; width:0; height:0; border-style:solid; border-width:5px 0 5px 8px; border-color:transparent transparent transparent currentColor; }
   .om-pin-play { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(8,9,11,.32); color:#fff; }
@@ -153,6 +158,13 @@ const fmtDuration = (s) => { const t = Math.round(s || 0); return Math.floor(t /
 const encodePath = (p) => p.split('/').map(encodeURIComponent).join('/');
 // KMZ waypoints are often named 'Ulan-Ude, Buryatia, Russia'; the marker only shows the place.
 const shortPlace = (s) => String(s || '').split(',')[0].trim();
+// Pins closer than PIN_NEAR px on screen (almost or fully on top of each other) are one stack; from SPREAD_ZOOM in,
+// a stack fans out around its centre. Pins that merely overlap stay where they are.
+const SPREAD_ZOOM = 6;
+const PIN_NEAR = 12;
+const PIN_SLOT = 52;
+// a pin within PIN_HIDDEN px of one drawn above it is completely covered; only those count toward a pin's number
+const PIN_HIDDEN = 6;
 
 class Component extends DCLogic {
   state = { mode: 'globe', open: null, info: false, dx: 0, dy: 0, drag: false, jump: false, axis: null, photos: [], routes: [] };
@@ -346,9 +358,14 @@ class Component extends DCLogic {
     this.markers = this.state.photos.map((p, i) => {
       if (p.lat == null || p.lon == null) return null;
       // the Marker element gets maplibre's position:absolute and an inline transform on every frame, so the pin's own
-      // positioning, hover scale and transition live on an inner element where they can't fight it
+      // positioning, hover scale and transition live on inner elements where they can't fight it: .om-spread carries
+      // the fan-out offset, .om-pin the hover scale
       const marker = document.createElement('div');
-      const el = marker.appendChild(document.createElement('div'));
+      const spread = marker.appendChild(document.createElement('div'));
+      // marks where the photo was taken while its pin is fanned out away from that spot
+      marker.appendChild(document.createElement('span')).className = 'om-origin';
+      spread.className = 'om-spread';
+      const el = spread.appendChild(document.createElement('div'));
       el.className = 'om-pin';
       if (p.thumb) {
         const img = document.createElement('img');
@@ -360,8 +377,69 @@ class Component extends DCLogic {
         badge.appendChild(document.createElement('span')).className = 'om-play';
         el.appendChild(badge);
       }
+      // how many photos sit under this pin; filled in by spreadPins, hidden while empty
+      spread.appendChild(document.createElement('span')).className = 'om-pin-count';
       el.addEventListener('click', (ev) => { ev.stopPropagation(); this.open(i); });
       return new maplibregl.Marker({ element: marker, anchor: 'bottom', offset: [0, -5] }).setLngLat([p.lon, p.lat]).addTo(this.map);
+    });
+    // regroup once a zoom settles; while zooming only collapse, so stacks don't chase the camera
+    this.map.on('zoom', () => { if (this.spreadOut && this.map.getZoom() < SPREAD_ZOOM) this.spreadPins(); });
+    this.map.on('zoomend', () => this.spreadPins());
+    this.spreadPins();
+  }
+
+  // Pins that land on top of each other fan out in rings around their shared centre once the map is zoomed in;
+  // further out they stay stacked, and a pin that completely covers others shows how many photos are under it.
+  spreadPins() {
+    const map = this.map;
+    const pins = (this.markers || []).filter(Boolean);
+    const offsets = new Map(pins.map(m => [m, [0, 0]]));
+    const counts = new Map();
+    const pts = pins.map(m => map.project(m.getLngLat()));
+    this.spreadOut = map.getZoom() >= SPREAD_ZOOM;
+    if (!this.spreadOut) {
+      // later markers draw on top, so walk from the last one down; each unclaimed pin takes the unclaimed pins it hides
+      const claimed = new Set();
+      for (let a = pins.length - 1; a >= 0; a--) {
+        if (claimed.has(a)) continue;
+        let n = 1;
+        for (let b = a - 1; b >= 0; b--)
+          if (!claimed.has(b) && Math.hypot(pts[a].x - pts[b].x, pts[a].y - pts[b].y) < PIN_HIDDEN) { claimed.add(b); n++; }
+        if (n > 1) counts.set(pins[a], n);
+      }
+    } else {
+      // union-find over screen distance, so a chain of overlapping pins becomes one stack
+      const root = pins.map((_, i) => i);
+      const find = (i) => root[i] === i ? i : (root[i] = find(root[i]));
+      for (let a = 0; a < pins.length; a++)
+        for (let b = a + 1; b < pins.length; b++)
+          if (Math.hypot(pts[a].x - pts[b].x, pts[a].y - pts[b].y) < PIN_NEAR) root[find(b)] = find(a);
+      const stacks = new Map();
+      pins.forEach((_, i) => { const r = find(i); stacks.has(r) ? stacks.get(r).push(i) : stacks.set(r, [i]); });
+      stacks.forEach(idx => {
+        if (idx.length < 2) return;
+        const cx = idx.reduce((s, i) => s + pts[i].x, 0) / idx.length;
+        const cy = idx.reduce((s, i) => s + pts[i].y, 0) / idx.length;
+        // fill rings outward; each ring holds as many pins as fit around it without touching
+        let ring = 1, placed = 0;
+        while (placed < idx.length) {
+          const radius = ring * PIN_SLOT * (idx.length === 2 ? 0.5 : 0.75);
+          const fit = Math.max(idx.length === 2 ? 2 : 3, Math.floor(2 * Math.PI * radius / PIN_SLOT));
+          const n = Math.min(fit, idx.length - placed);
+          for (let k = 0; k < n; k++) {
+            const t = (n === 2 ? Math.PI : -Math.PI / 2) + (2 * Math.PI * k) / n + (ring % 2 ? 0 : Math.PI / n);
+            const i = idx[placed + k];
+            offsets.set(pins[i], [cx + radius * Math.cos(t) - pts[i].x, cy + radius * Math.sin(t) - pts[i].y]);
+          }
+          placed += n; ring++;
+        }
+      });
+    }
+    offsets.forEach(([x, y], m) => {
+      const spread = m.getElement().firstChild;
+      m.getElement().querySelector('.om-origin').classList.toggle('on', !!(x || y));
+      spread.style.transform = x || y ? 'translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px)' : '';
+      spread.querySelector('.om-pin-count').textContent = counts.get(m) || '';
     });
   }
 

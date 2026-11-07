@@ -6,10 +6,13 @@ Inputs  (hand-managed):
   media/photos/*.mp4|.mov   original videos (date, GPS, camera, description are read from the
                             MP4/QuickTime metadata, as written by phones or by scripts/update_exif.py)
   media/routes/*.kmz        Google My Maps exports, one per trip
-  media/exif.csv            optional sidecar: a "Filename" column plus "Description" and "Location" per file
+  media/exif.csv            optional sidecar: a "Filename" column plus "Description", "Location"
+                            and "Date Taken" per file
 
 Captions come from, in order of precedence: exif.csv, the file's own description tag
 (EXIF ImageDescription, or the MP4 description/comment), and finally the computed place name.
+A "Date Taken" in exif.csv (YYYY-MM-DD, optionally followed by HH:MM or HH:MM:SS) beats the
+file's own date, for videos whose creation date was reset by an export or edit.
 
 Outputs (generated, safe to delete):
   media/derived/web/*.jpg   viewer-size copies  (max 2000 px); for videos, the poster frame
@@ -728,8 +731,26 @@ def transcode(src: Path, dst: Path) -> bool:
 
 # --------------------------------------------------------------------------- main
 
+def csv_datetime(value: str, file_dt: datetime | None) -> datetime | None:
+    """Parse an exif.csv "Date Taken" cell. A bare date keeps the file's time of day when the file
+    agrees on the day, otherwise it means noon."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?", value.strip())
+    if not m:
+        return None
+    y, mo, d, h, mi, sec = m.groups()
+    try:
+        if h is not None:
+            return datetime(int(y), int(mo), int(d), int(h), int(mi), int(sec or 0))
+        day = datetime(int(y), int(mo), int(d))
+    except ValueError:
+        return None
+    if file_dt and file_dt.date() == day.date():
+        return file_dt
+    return day.replace(hour=12)
+
+
 def main():
-    descriptions, locations = {}, {}
+    descriptions, locations, dates = {}, {}, {}
     csv_file = MEDIA / "exif.csv"
     if csv_file.exists():
         with csv_file.open(newline="", encoding="utf-8-sig") as fh:
@@ -740,6 +761,9 @@ def main():
                 loc = (row.get("Location") or "").strip()
                 if name and loc:
                     locations[name] = loc
+                taken = (row.get("Date Taken") or "").strip()
+                if name and taken:
+                    dates[name] = taken
 
     routes = [parse_kmz(p) for p in sorted(ROUTES.glob("*.kmz"))]
     print(f"routes: {len(routes)}")
@@ -786,6 +810,11 @@ def main():
                 except ValueError:
                     pass
             line = exif_line(e)
+        if p.name in dates:  # a Date Taken typed into exif.csv beats the file's own date
+            csv_dt = csv_datetime(dates[p.name], dt)
+            if csv_dt is None:
+                print(f"  warning: {p.name}: unreadable Date Taken {dates[p.name]!r} in exif.csv, ignored")
+            dt = csv_dt or dt
         if dt is None:
             dt = datetime.fromtimestamp(p.stat().st_mtime)
         photo = {

@@ -43,9 +43,10 @@
   <div style="position:absolute; inset:0; pointer-events:none; background:radial-gradient(120% 90% at 50% 45%, rgba(0,0,0,0) 55%, rgba(8,9,11,.55) 100%);"></div>
 
   <div style="{{ galleryStyle }}">
-    <div style="min-height:100%; padding:78px 14px 128px; box-sizing:border-box; column-width:330px; column-gap:14px;">
+    <div style="padding:78px 14px 128px; box-sizing:border-box;">
+     <div ref="{{ galleryRef }}" style="{{ masonryStyle }}">
       <sc-for list="{{ photos }}" as="p" hint-placeholder-count="3">
-        <figure style="break-inside:avoid; margin:0 0 14px; display:block;">
+        <figure style="{{ p.tileStyle }}">
           <div onClick="{{ p.open }}" style="position:relative; border-radius:4px; overflow:hidden; cursor:pointer; background:#14161a;">
             <sc-if value="{{ p.hasThumb }}">
               <img src="{{ p.thumb }}" alt="{{ p.place }}" width="{{ p.w }}" height="{{ p.h }}" loading="lazy" style="width:100%; height:auto; display:block;" />
@@ -65,6 +66,7 @@
           </figcaption>
         </figure>
       </sc-for>
+     </div>
     </div>
   </div>
 
@@ -166,8 +168,13 @@ const PIN_SLOT = 52;
 // a pin within PIN_HIDDEN px of one drawn above it is completely covered; only those count toward a pin's number
 const PIN_HIDDEN = 6;
 
+// gallery masonry: columns are at least TILE_MIN px wide with TILE_GAP px between tiles (and between rows)
+const TILE_MIN = 330;
+const TILE_GAP = 14;
+
 class Component extends DCLogic {
-  state = { mode: 'globe', open: null, info: false, dx: 0, dy: 0, drag: false, jump: false, axis: null, photos: [], routes: [] };
+  state = { mode: 'globe', open: null, info: false, dx: 0, dy: 0, drag: false, jump: false, axis: null, photos: [], routes: [],
+    colW: 0, tiles: [], galleryH: 0 };
 
   componentDidMount() {
     if (this.props.startMode === 'gallery') this.setState({ mode: 'gallery' });
@@ -181,7 +188,36 @@ class Component extends DCLogic {
     this.loadManifest();
     this.boot();
   }
-  componentWillUnmount() { window.removeEventListener('keydown', this.onKey); if (this.map) this.map.remove(); }
+  componentWillUnmount() {
+    window.removeEventListener('keydown', this.onKey);
+    if (this.galleryObserver) this.galleryObserver.disconnect();
+    if (this.map) this.map.remove();
+  }
+
+  // Masonry that keeps reading order: tiles are taken newest first and each goes into whichever column is currently
+  // shortest (leftmost on a tie), so the sequence runs left to right across the top and then fills downwards.
+  // Pass 1 fixes the column width; pass 2 measures every tile at that width and places it.
+  layoutGallery = () => {
+    const el = this.galleryEl;
+    if (!el) return;
+    const w = el.clientWidth;
+    if (!w) return;
+    const cols = Math.max(1, Math.floor((w + TILE_GAP) / (TILE_MIN + TILE_GAP)));
+    const colW = (w - TILE_GAP * (cols - 1)) / cols;
+    if (colW !== this.state.colW) { this.setState({ colW }, this.layoutGallery); return; }
+    const heights = new Array(cols).fill(0);
+    const tiles = Array.from(el.querySelectorAll('figure')).map(fig => {
+      let c = 0;
+      for (let k = 1; k < cols; k++) if (heights[k] < heights[c] - 1) c = k;
+      const tile = { x: c * (colW + TILE_GAP), y: heights[c] };
+      heights[c] += fig.offsetHeight + TILE_GAP;
+      return tile;
+    });
+    const galleryH = Math.max(0, Math.max(...heights) - TILE_GAP);
+    const same = galleryH === this.state.galleryH && tiles.length === this.state.tiles.length
+      && tiles.every((t, i) => t.x === this.state.tiles[i].x && t.y === this.state.tiles[i].y);
+    if (!same) this.setState({ tiles, galleryH });
+  };
 
   loadManifest() {
     // always revalidate: the manifest is rewritten in place, and servers without Cache-Control (python -m http.server)
@@ -195,7 +231,7 @@ class Component extends DCLogic {
         // a video with no extractable frame has no thumbnail at all; the page draws a blank tile
         thumb: p.thumb ? encodePath(p.thumb) : (p.type === 'video' ? null : encodePath(p.src))
       })).reverse();  // the manifest is oldest first; the gallery and viewer show the newest first
-      this.setState({ photos, routes: m.routes || [] }, () => this.applyManifest());
+      this.setState({ photos, routes: m.routes || [] }, () => { this.applyManifest(); this.layoutGallery(); });
     }).catch(err => console.warn('Atlas: could not load ' + MANIFEST_URL + ' — run scripts/build_media.py', err));
   }
 
@@ -546,6 +582,15 @@ class Component extends DCLogic {
 
     return {
       mapRef: (el) => { if (el && !this.mapEl) { this.mapEl = el; } },
+      galleryRef: (el) => {
+        if (!el || this.galleryEl) return;
+        this.galleryEl = el;
+        // fires on first layout and whenever the gallery's width changes (window resize, rotation)
+        this.galleryObserver = new ResizeObserver(this.layoutGallery);
+        this.galleryObserver.observe(el);
+      },
+      // until the first measurement, tiles sit in a plain stack so nothing overlaps
+      masonryStyle: 'position:relative;' + (s.colW ? 'height:' + s.galleryH + 'px;' : ''),
       photos: PHOTOS.map((p, i) => {
         const near = s.open !== null && Math.abs(i - s.open) <= 1;
         const video = p.type === 'video';
@@ -555,6 +600,10 @@ class Component extends DCLogic {
           open: () => this.open(i),
           isVideo: video, isPhoto: !video,
           hasThumb: !!p.thumb, noThumb: !p.thumb,
+          tileStyle: s.colW && s.tiles[i]
+            ? 'position:absolute; margin:0; left:' + s.tiles[i].x + 'px; top:' + s.tiles[i].y + 'px; width:' + s.colW + 'px;'
+            // not placed yet: stack it at the column width so layoutGallery measures the height it will have
+            : 'margin:0 0 ' + TILE_GAP + 'px;' + (s.colW ? 'width:' + s.colW + 'px;' : 'max-width:' + TILE_MIN + 'px;'),
           blankStyle: 'aspect-ratio:' + (p.w && p.h ? p.w + '/' + p.h : '16/9') + '; background:#14161a;',
           durationLabel: video ? fmtDuration(p.duration) : '',
           // only the open photo and its neighbours load eagerly in the viewer

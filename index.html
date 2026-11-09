@@ -66,6 +66,9 @@
               </div>
             </sc-if>
           </div>
+          <sc-if value="{{ p.hasDescription }}">
+            <div style="padding:9px 2px 0; font-size:13px; line-height:1.4; color:#8d8880; text-wrap:pretty;">{{ p.caption }}</div>
+          </sc-if>
           <figcaption style="display:flex; justify-content:space-between; gap:12px; padding:9px 2px 0; font-family:'IBM Plex Mono',monospace; font-size:10.5px; letter-spacing:.06em; color:#8d8880;">
             <span>{{ p.place }}</span>
             <span style="white-space:nowrap;">{{ p.date }}</span>
@@ -624,6 +627,8 @@ class Component extends DCLogic {
         // fires on first layout and whenever the gallery's width changes (window resize, rotation)
         this.galleryObserver = new ResizeObserver(this.layoutGallery);
         this.galleryObserver.observe(el);
+        // descriptions wrap differently once the web font arrives, which changes tile heights
+        if (document.fonts) document.fonts.ready.then(() => this.layoutGallery());
       },
       // until the first measurement, tiles sit in a plain stack so nothing overlaps
       masonryStyle: 'position:relative;' + (s.colW ? 'height:' + s.galleryH + 'px;' : ''),
@@ -636,6 +641,8 @@ class Component extends DCLogic {
           open: () => this.open(i),
           isVideo: video, isPhoto: !video,
           hasThumb: !!p.thumb, noThumb: !p.thumb,
+          // the caption falls back to the place name when there is no description; that is already shown below
+          hasDescription: !!p.caption && p.caption !== p.place,
           tileStyle: s.colW && s.tiles[i]
             ? 'position:absolute; margin:0; left:' + s.tiles[i].x + 'px; top:' + s.tiles[i].y + 'px; width:' + s.colW + 'px;'
             // not placed yet: stack it at the column width so layoutGallery measures the height it will have

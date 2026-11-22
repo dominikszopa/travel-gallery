@@ -12,7 +12,7 @@ media/
                  read from EXIF (photos) or the container metadata (videos)
   routes/        Google My Maps KMZ exports, one per trip
   exif.csv       optional sidecar with a "Filename" and a "Description" column per file
-  derived/       generated: web/ (≤2000 px photos, video posters and H.264 transcodes),
+  derived/       generated: web/ (≤3000 px photos, video posters and H.264 transcodes),
                  thumb/ (≤640 px), routes/*.json (simplified lines)
   manifest.json  generated: what the page fetches
 examples/
@@ -219,7 +219,7 @@ Derived files, all under `media/derived/`:
 
 | File | What |
 |------|------|
-| `web/<name>.<ext>.jpg` | poster frame (≤2000 px), shown in the viewer before play |
+| `web/<name>.<ext>.jpg` | poster frame (≤3000 px), shown in the viewer before play |
 | `thumb/<name>.<ext>.jpg` | gallery tile / globe pin (≤640 px) |
 | `web/<name>.mp4` | H.264/AAC transcode fitting 1920 px, fast-start, made only when needed |
 

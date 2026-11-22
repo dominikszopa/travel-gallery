@@ -97,12 +97,12 @@
     </div>
   </div>
 
-  <div style="{{ viewerStyle }}" onPointerDown="{{ down }}" onPointerMove="{{ move }}" onPointerUp="{{ up }}" onPointerCancel="{{ up }}">
+  <div ref="{{ viewerRef }}" style="{{ viewerStyle }}" onPointerDown="{{ down }}" onPointerMove="{{ move }}" onPointerUp="{{ up }}" onPointerCancel="{{ up }}">
     <div style="{{ trackStyle }}">
       <sc-for list="{{ photos }}" as="p" hint-placeholder-count="3">
         <div style="flex:0 0 100%; width:100%; height:100%; display:flex; align-items:center; justify-content:center;">
           <sc-if value="{{ p.isPhoto }}">
-            <img sc-camel-src="{{ p.src }}" alt="{{ p.place }}" loading="{{ p.loading }}" data-img="1" draggable="false" style="max-width:100%; max-height:100%; object-fit:contain; display:block; user-select:none; -webkit-user-drag:none;" />
+            <img sc-camel-src="{{ p.src }}" alt="{{ p.place }}" loading="{{ p.loading }}" data-img="1" data-idx="{{ p.idx }}" draggable="false" style="{{ p.imgStyle }}" />
           </sc-if>
           <sc-if value="{{ p.isVideo }}">
             <!-- sc-camel- keeps src/poster out of the raw DOM, else the browser fetches the literal placeholders before the runtime compiles the template -->
@@ -180,10 +180,15 @@ const PIN_HIDDEN = 6;
 // gallery masonry: columns are at least TILE_MIN px wide with TILE_GAP px between tiles (and between rows)
 const TILE_MIN = 330;
 const TILE_GAP = 14;
+// viewer zoom: pinch, double-tap or the mouse wheel enlarge the open photo up to ZOOM_MAX times
+const ZOOM_MAX = 5;
+const ZOOM_TAP = 2.5;   // double-tap zooms to this, a second double-tap zooms back out
+const NO_ZOOM = { zs: 1, zx: 0, zy: 0 };
 
 class Component extends DCLogic {
   state = { mode: 'globe', open: null, info: false, dx: 0, dy: 0, drag: false, jump: false, axis: null, photos: [], routes: [],
-    colW: 0, tiles: [], galleryH: 0 };
+    colW: 0, tiles: [], galleryH: 0, zs: 1, zx: 0, zy: 0, zooming: false };
+  ptrs = new Map();   // pointers down on the viewer, by id: two of them on a photo make a pinch
 
   componentDidMount() {
     if (this.props.startMode === 'gallery') this.setState({ mode: 'gallery' });
@@ -553,7 +558,7 @@ class Component extends DCLogic {
   }
 
   // jump: opening from a pin or the gallery lands on the photo directly instead of sliding the track to it
-  open = (i) => { this.pauseVideos(); this.setState({ open: i, info: false, dx: 0, dy: 0, jump: true }, () => this.playCurrent()); this.flyTo(i); this.scheduleInfo(); };
+  open = (i) => { this.pauseVideos(); this.setState({ open: i, info: false, dx: 0, dy: 0, jump: true, ...NO_ZOOM }, () => this.playCurrent()); this.flyTo(i); this.scheduleInfo(); };
   // the description fades in 3s after a photo opens; any tap or leaving the photo cancels the pending reveal
   scheduleInfo() {
     clearTimeout(this.infoTimer);
@@ -566,19 +571,53 @@ class Component extends DCLogic {
     if (!p || p.lat == null || p.lon == null) return;
     clearTimeout(this.infoTimer);
     this.pauseVideos();
-    this.setState({ open: null, info: false, dx: 0, dy: 0, mode: 'globe' });
+    this.setState({ open: null, info: false, dx: 0, dy: 0, mode: 'globe', ...NO_ZOOM });
     if (this.map) {
       this.map.resize();
       this.map.easeTo({ center: [p.lon, p.lat], zoom: 6, duration: 1600 });
     }
   };
-  close = () => { clearTimeout(this.infoTimer); this.pauseVideos(); this.setState({ open: null, info: false, dx: 0, dy: 0 }); };
+  close = () => { clearTimeout(this.infoTimer); this.pauseVideos(); this.setState({ open: null, info: false, dx: 0, dy: 0, ...NO_ZOOM }); };
   go = (d) => {
     const n = Math.min(this.state.photos.length - 1, Math.max(0, this.state.open + d));
     if (n !== this.state.open) this.pauseVideos();
-    this.setState({ open: n, info: false, jump: false }, () => this.playCurrent());
+    this.setState({ open: n, info: false, jump: false, ...NO_ZOOM }, () => this.playCurrent());
     this.flyTo(n);
     this.scheduleInfo();
+  };
+
+  // ---- zoom on the open photo. The photo is centred on screen and scaled about its centre, so a point
+  // q on it (relative to its centre, unscaled) sits on screen at centre + (zx, zy) + zs * q.
+  curIsPhoto() { const p = this.state.photos[this.state.open]; return !!p && p.type !== 'video'; }
+  zoomImg() { return document.querySelector('img[data-img][data-idx="' + this.state.open + '"]'); }
+  // the zoomed photo can't be panned past its own edges (an axis that fits on screen stays centred)
+  clampZoom(zs, x, y) {
+    const img = this.zoomImg();
+    const w = img ? img.offsetWidth : 0, h = img ? img.offsetHeight : 0;
+    const mx = Math.max(0, (w * zs - window.innerWidth) / 2), my = Math.max(0, (h * zs - window.innerHeight) / 2);
+    return { zs, zx: Math.max(-mx, Math.min(mx, x)), zy: Math.max(-my, Math.min(my, y)) };
+  }
+  // scale to zs keeping the screen point (px, py) over the same spot of the photo
+  zoomAt(zs, px, py) {
+    const { zs: s0, zx, zy } = this.state;
+    zs = Math.max(1, Math.min(ZOOM_MAX, zs));
+    const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
+    const qx = (px - cx - zx) / s0, qy = (py - cy - zy) / s0;
+    return this.clampZoom(zs, px - cx - zs * qx, py - cy - zs * qy);
+  }
+  startPinch() {
+    const [a, b] = [...this.ptrs.values()];
+    const { zs, zx, zy } = this.state;
+    const mx = (a.x + b.x) / 2 - window.innerWidth / 2, my = (a.y + b.y) / 2 - window.innerHeight / 2;
+    this.pan = null;
+    this.pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: zs, qx: (mx - zx) / zs, qy: (my - zy) / zs };
+  }
+  // mouse wheel / trackpad: zoom about the cursor
+  wheel = (e) => {
+    if (this.state.open === null || !this.curIsPhoto()) return;
+    e.preventDefault();
+    const z = this.zoomAt(this.state.zs * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)), e.clientX, e.clientY);
+    this.setState(z.zs < 1.02 ? NO_ZOOM : z);
   };
 
   down = (e) => {
@@ -586,12 +625,42 @@ class Component extends DCLogic {
     if (e.target.closest && e.target.closest('button')) return;
     // the video player keeps its own gestures (scrub, play); swipe and tap on the space around it
     if (e.target.closest && e.target.closest('[data-video]')) return;
+    this.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.ptrs.size >= 2) {
+      // a second finger turns whatever the first one started into a pinch
+      this.start = null;
+      if (this.ptrs.size === 2 && this.curIsPhoto()) this.startPinch();
+      this.setState({ drag: false, axis: null, dx: 0, dy: 0, zooming: true });
+      return;
+    }
     const cur = this.state.photos[this.state.open];
     const onMedia = !!(e.target.closest && e.target.closest('[data-img]')) || (cur && cur.type === 'video');
     this.start = { x: e.clientX, y: e.clientY, t: Date.now(), img: onMedia };
+    if (this.state.zs > 1) {
+      // zoomed in: one finger (or the mouse) pans the photo instead of swiping
+      this.pan = { x: e.clientX, y: e.clientY, zx: this.state.zx, zy: this.state.zy };
+      this.setState({ zooming: true });
+      return;
+    }
     this.setState({ drag: true, jump: false, axis: null, dx: 0, dy: 0 });
   };
   move = (e) => {
+    if (!this.ptrs.has(e.pointerId)) return;
+    this.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.pinch) {
+      const [a, b] = [...this.ptrs.values()];
+      const { d0, s0, qx, qy } = this.pinch;
+      const zs = Math.max(1, Math.min(ZOOM_MAX, s0 * Math.hypot(a.x - b.x, a.y - b.y) / d0));
+      const mx = (a.x + b.x) / 2 - window.innerWidth / 2, my = (a.y + b.y) / 2 - window.innerHeight / 2;
+      this.setState(this.clampZoom(zs, mx - zs * qx, my - zs * qy));
+      return;
+    }
+    if (this.pan) {
+      const dx = e.clientX - this.pan.x, dy = e.clientY - this.pan.y;
+      if (this.start && Math.hypot(dx, dy) > 9) this.start.moved = true;
+      this.setState(this.clampZoom(this.state.zs, this.pan.zx + dx, this.pan.zy + dy));
+      return;
+    }
     if (!this.state.drag || !this.start) return;
     const dx = e.clientX - this.start.x, dy = e.clientY - this.start.y;
     let axis = this.state.axis;
@@ -599,15 +668,30 @@ class Component extends DCLogic {
     if (!axis) return;
     this.setState({ axis, dx: axis === 'x' ? dx : 0, dy: axis === 'y' ? dy : 0 });
   };
-  up = () => {
+  up = (e) => {
+    if (!this.ptrs.delete(e.pointerId)) return;
+    if (this.pinch || this.ptrs.size > 0) {
+      // a pinch (or extra finger) lifting: the finger still down, if any, carries on panning
+      this.pinch = null;
+      if (this.state.zs < 1.05) this.setState(NO_ZOOM);
+      const [rest] = [...this.ptrs.values()];
+      this.pan = rest ? { x: rest.x, y: rest.y, zx: this.state.zx, zy: this.state.zy } : null;
+      if (!rest) this.setState({ zooming: false });
+      return;
+    }
+    if (this.pan) {
+      this.pan = null;
+      this.setState({ zooming: false });
+      if (this.start && !this.start.moved) this.tap(e);
+      this.start = null;
+      return;
+    }
     if (!this.start) return;
     const { dx, dy, axis } = this.state;
     const w = window.innerWidth;
     this.setState({ drag: false, axis: null, dx: 0, dy: 0 });
     if (!axis) {
-      clearTimeout(this.infoTimer);
-      if (this.start.img) this.setState(s => ({ info: !s.info }));
-      else this.setState({ info: false });
+      this.tap(e);
     } else if (axis === 'x' && Math.abs(dx) > Math.min(110, w * 0.22)) {
       this.go(dx < 0 ? 1 : -1);
     } else if (axis === 'y' && Math.abs(dy) > 96) {
@@ -615,6 +699,23 @@ class Component extends DCLogic {
     }
     this.start = null;
   };
+  // A tap on the photo toggles the description; two quick taps zoom in on that spot (or back out). The
+  // toggle waits out the double-tap window so a double-tap doesn't flash the description.
+  tap(e) {
+    clearTimeout(this.infoTimer);
+    const onImg = this.start && this.start.img;
+    if (!onImg) { this.setState({ info: false }); return; }
+    const now = Date.now(), last = this.lastTap;
+    if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40 && this.curIsPhoto()) {
+      clearTimeout(this.tapTimer);
+      this.lastTap = null;
+      this.setState(this.state.zs > 1 ? NO_ZOOM : this.zoomAt(ZOOM_TAP, e.clientX, e.clientY));
+      return;
+    }
+    this.lastTap = { t: now, x: e.clientX, y: e.clientY };
+    clearTimeout(this.tapTimer);
+    this.tapTimer = setTimeout(() => this.setState(s => ({ info: !s.info })), this.curIsPhoto() ? 260 : 0);
+  }
 
   tab(active) {
     return 'appearance:none; border:0; cursor:pointer; font-family:inherit; font-size:12.5px; letter-spacing:.04em; font-weight:500; padding:9px 20px; border-radius:999px; transition:background .22s, color .22s;'
@@ -630,6 +731,11 @@ class Component extends DCLogic {
     const dragProgress = Math.min(1, Math.abs(s.dy) / 320);
 
     return {
+      viewerRef: (el) => {
+        if (!el || this.viewerEl) return;
+        this.viewerEl = el;
+        el.addEventListener('wheel', this.wheel, { passive: false });  // passive: false so it can stop the page scrolling
+      },
       mapRef: (el) => { if (el && !this.mapEl) { this.mapEl = el; } },
       headerRef: (el) => { if (el) this.headerEl = el; },
       syncHeader: this.syncHeader,
@@ -665,7 +771,10 @@ class Component extends DCLogic {
           loading: near ? 'eager' : 'lazy',
           // a video only gets a source while it is open or next in line, so nothing streams (or keeps playing) off-screen
           playSrc: video && near ? p.src : null,
-          playPoster: video && near ? p.poster : null
+          playPoster: video && near ? p.poster : null,
+          imgStyle: 'max-width:100%; max-height:100%; object-fit:contain; display:block; user-select:none; -webkit-user-drag:none; will-change:transform;'
+            + (i === s.open && s.zs > 1 ? 'transform:translate(' + s.zx + 'px,' + s.zy + 'px) scale(' + s.zs + ');' : 'transform:none;')
+            + (s.zooming ? '' : 'transition:transform .25s cubic-bezier(.2,.8,.2,1);')
         };
       }),
       legend: s.routes.map((r, i) => ({

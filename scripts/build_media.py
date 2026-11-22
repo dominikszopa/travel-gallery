@@ -15,7 +15,7 @@ A "Date Taken" in exif.csv (YYYY-MM-DD, optionally followed by HH:MM or HH:MM:SS
 file's own date, for videos whose creation date was reset by an export or edit.
 
 Outputs (generated, safe to delete):
-  media/derived/web/*.jpg   viewer-size copies  (max 2000 px); for videos, the poster frame
+  media/derived/web/*.jpg   viewer-size copies  (max 3000 px); for videos, the poster frame
   media/derived/web/*.mp4   H.264 transcodes of videos that are large or not web-playable
   media/derived/thumb/*.jpg gallery/pin copies  (max 640 px)
   media/derived/routes/*.json  simplified route lines + waypoints per trip
@@ -51,7 +51,7 @@ PHOTOS = MEDIA / "photos"
 ROUTES = MEDIA / "routes"
 DERIVED = MEDIA / "derived"
 IMAGE_EXT, VIDEO_EXT = (".jpg", ".jpeg"), (".mp4", ".mov")
-WEB_MAX, THUMB_MAX = 2000, 640
+WEB_MAX, THUMB_MAX = 3000, 640
 VIDEO_MAX_PX = 1920    # a video wider or taller than this is transcoded down to fit (1080p)
 VIDEO_MAX_MB = 40      # ... as is one whose original is bigger than this, or that is not H.264 in an .mp4
 POSTER_AT = 1.0        # seconds into a clip for its poster frame (skips the black first frame)

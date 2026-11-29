@@ -5,14 +5,25 @@ Updates GPS coordinates, location, and description fields. Fields that already
 hold the correct values are left alone, and files with nothing to change are not rewritten.
 Supports JPEG (via piexif) and MP4 / MOV (via mutagen).
 
+If media/copyright.json exists (copy examples/copyright.json), its creator, copyright notice,
+contact email, rights URL and usage terms are also written into every photo and video in media/photos/, listed
+in exif.csv or not, via exiftool: Exif Artist / Copyright, IPTC-IIM By-line / Copyright Notice and
+XMP dc:creator / dc:rights / xmpRights for photos, plus the email in IPTC Contact and XMP
+IPTC Core CreatorContactInfo; QuickTime Artist / Copyright and the same XMP
+for videos. "{year}" in a value becomes the year the file was taken (exif.csv Date Taken, else
+the file's own capture date).
+
 Usage:
     python3 scripts/update_exif.py              # dry-run (default)
     python3 scripts/update_exif.py --write      # actually write changes
 """
 
 import csv
+import json
 import os
-import struct
+import re
+import shutil
+import subprocess
 import sys
 
 import piexif
@@ -21,6 +32,32 @@ from PIL import Image
 
 PHOTOS_DIR = os.path.join(os.path.dirname(__file__), "..", "media", "photos")
 CSV_PATH = os.path.join(os.path.dirname(__file__), "..", "media", "exif.csv")
+COPYRIGHT_PATH = os.path.join(os.path.dirname(__file__), "..", "media", "copyright.json")
+MEDIA_EXT = (".jpg", ".jpeg", ".mp4", ".mov")
+VIDEO_EXT = (".mp4", ".mov")
+RIGHTS_FIELDS = ("creator", "copyright", "email", "url", "usage_terms")
+
+# (exiftool tag, config field) per file kind. Reading with -G1 reports the same group names
+# except Exif, which is read back as IFD0.
+XMP_RIGHTS = [
+    ("XMP-dc:Creator", "creator"),
+    ("XMP-dc:Rights", "copyright"),
+    ("XMP-iptcCore:CreatorWorkEmail", "email"),
+    ("XMP-xmpRights:Marked", "marked"),
+    ("XMP-xmpRights:WebStatement", "url"),
+    ("XMP-xmpRights:UsageTerms", "usage_terms"),
+]
+PHOTO_RIGHTS = [
+    ("EXIF:Artist", "creator"),
+    ("EXIF:Copyright", "copyright"),
+    ("IPTC:By-line", "creator"),
+    ("IPTC:CopyrightNotice", "copyright"),
+    ("IPTC:Contact", "email"),  # IIM has no email field; 2:118 Contact is the usual stand-in
+] + XMP_RIGHTS
+VIDEO_RIGHTS = [
+    ("ItemList:Artist", "creator"),
+    ("ItemList:Copyright", "copyright"),
+] + XMP_RIGHTS
 
 
 def decimal_to_dms(decimal):
@@ -176,6 +213,94 @@ def update_mp4(filepath, lat, lon, location, description, dry_run=True):
     return True
 
 
+def load_rights():
+    """The rights fields from media/copyright.json, or None if the file does not exist."""
+    if not os.path.isfile(COPYRIGHT_PATH):
+        return None
+    with open(COPYRIGHT_PATH, encoding="utf-8") as f:
+        cfg = json.load(f)
+    unknown = set(cfg) - set(RIGHTS_FIELDS)
+    if unknown:
+        sys.exit(f"Error: unknown field(s) in {COPYRIGHT_PATH}: {', '.join(sorted(unknown))} "
+                 f"(expected {', '.join(RIGHTS_FIELDS)})")
+    rights = {k: " ".join(str(cfg.get(k) or "").split()) for k in RIGHTS_FIELDS}
+    if not rights["creator"] and not rights["copyright"]:
+        sys.exit(f"Error: {COPYRIGHT_PATH} needs at least a \"creator\" or a \"copyright\"")
+    return rights
+
+
+def capture_year(meta):
+    """Year from the capture date exiftool read (-G1 keys), or None."""
+    for key in ("ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate", "IFD0:ModifyDate"):
+        if meta.get(key):
+            break
+    else:
+        key = next((k for k in meta if k.endswith(":CreateDate") and meta[k]), None)
+    m = re.match(r"(\d{4})", str(meta.get(key) or ""))
+    return m.group(1) if m and m.group(1) != "0000" else None
+
+
+def same(current, wanted):
+    """True if the value exiftool read equals the wanted one (booleans case-insensitively)."""
+    if isinstance(current, list):
+        current = "; ".join(str(v) for v in current)
+    current = "" if current is None else str(current)
+    return current.lower() == "true" if wanted == "True" else current == wanted
+
+
+def write_copyright(paths, rights, csv_years, dry_run=True):
+    """Write the rights fields into paths with exiftool; return the number of files changed."""
+    tags = sorted({t for t, _ in PHOTO_RIGHTS + VIDEO_RIGHTS})
+    read = subprocess.run(
+        ["exiftool", "-j", "-G1", "-m", "-q",
+         "-DateTimeOriginal", "-CreateDate", "-ModifyDate", "-FileModifyDate"]
+        + [f"-{t}" for t in tags] + paths,
+        capture_output=True, text=True,
+    )
+    metas = {os.path.realpath(m["SourceFile"]): m for m in json.loads(read.stdout or "[]")}
+
+    args, changed = [], 0
+    for path in paths:
+        meta = metas.get(os.path.realpath(path), {})
+        name = os.path.basename(path)
+        year = csv_years.get(name) or capture_year(meta) or str(meta.get("System:FileModifyDate", ""))[:4]
+        values = {k: v.replace("{year}", year) for k, v in rights.items()}
+        values["marked"] = "True" if values["copyright"] else ""
+
+        table = VIDEO_RIGHTS if os.path.splitext(name)[1].lower() in VIDEO_EXT else PHOTO_RIGHTS
+        todo = []
+        for tag, field in table:
+            if not values[field]:
+                continue  # empty in the config: leave whatever the file has
+            read_key = tag.replace("EXIF:", "IFD0:")
+            if not same(meta.get(read_key), values[field]):
+                todo.append((tag, values[field]))
+        if not todo:
+            continue
+
+        changed += 1
+        label = "[DRY RUN] " if dry_run else ""
+        print(f"  {label}{name}")
+        print(f"    Copyright: {', '.join(t for t, _ in todo)}")
+        args += [f"-{tag}={value}" for tag, value in todo]
+        if any(tag.startswith("IPTC:") for tag, _ in todo):
+            args.append("-IPTC:CodedCharacterSet=UTF8")
+        args += [path, "-execute"]
+
+    if args and not dry_run:
+        # One exiftool process for every file: common options go after -common_args.
+        argfile = "\n".join(args) + "\n"
+        r = subprocess.run(
+            ["exiftool", "-@", "-", "-common_args", "-overwrite_original", "-m", "-q", "-charset", "utf8"],
+            input=argfile, capture_output=True, text=True,
+        )
+        if r.returncode != 0 or r.stderr.strip():
+            print(f"  exiftool: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
+            if r.returncode != 0:
+                sys.exit(1)
+    return changed
+
+
 def main():
     dry_run = "--write" not in sys.argv
 
@@ -188,10 +313,15 @@ def main():
         print(f"Error: CSV not found at {CSV_PATH}")
         sys.exit(1)
 
+    rights = load_rights()
+    if rights and not shutil.which("exiftool"):
+        sys.exit("Error: media/copyright.json needs exiftool (brew install exiftool / apt install libimage-exiftool-perl)")
+
     updated = 0
     unchanged = 0
     skipped = 0
     not_found = 0
+    csv_years = {}
 
     with open(CSV_PATH, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
@@ -207,6 +337,10 @@ def main():
                 not_found += 1
                 continue
 
+            m = re.match(r"\s*(\d{4})-\d{2}-\d{2}", row.get("Date Taken") or "")
+            if m:
+                csv_years[filename] = m.group(1)
+
             gps = (row.get("GPS Coordinates") or "").strip()
             location = (row.get("Location") or "").strip()
             description = (row.get("Description") or "").strip()
@@ -218,7 +352,7 @@ def main():
                 continue
 
             ext = os.path.splitext(filename)[1].lower()
-            update = update_mp4 if ext in (".mp4", ".mov") else update_photo
+            update = update_mp4 if ext in VIDEO_EXT else update_photo
             if update(filepath, lat, lon, location, description, dry_run):
                 updated += 1
             else:
@@ -228,6 +362,18 @@ def main():
         f"\nDone. Updated: {updated}, Already correct: {unchanged}, "
         f"Skipped: {skipped}, Not found: {not_found}"
     )
+
+    if rights is None:
+        print(f"\nNo {os.path.relpath(COPYRIGHT_PATH)}: copyright not written (see examples/copyright.json).")
+        return
+
+    print("\nCopyright (media/copyright.json):")
+    paths = sorted(
+        os.path.join(PHOTOS_DIR, n) for n in os.listdir(PHOTOS_DIR)
+        if not n.startswith(".") and os.path.splitext(n)[1].lower() in MEDIA_EXT
+    )
+    changed = write_copyright(paths, rights, csv_years, dry_run)
+    print(f"\nDone. Copyright written: {changed}, Already correct: {len(paths) - changed}")
 
 
 if __name__ == "__main__":

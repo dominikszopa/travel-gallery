@@ -6,6 +6,7 @@ media/routes/*
 media/derived/
 media/manifest.json
 media/exif.csv
+media/copyright.json
 
 # OS / tooling
 .DS_Store

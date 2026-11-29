@@ -12,18 +12,20 @@ media/
                  read from EXIF (photos) or the container metadata (videos)
   routes/        Google My Maps KMZ exports, one per trip
   exif.csv       optional sidecar with a "Filename" and a "Description" column per file
+  copyright.json optional creator / copyright notice written into every file's metadata
   derived/       generated: web/ (≤3000 px photos, video posters and H.264 transcodes),
                  thumb/ (≤640 px), routes/*.json (simplified lines)
   manifest.json  generated: what the page fetches
 examples/
   exif.csv           sample sidecar showing the expected columns
+  copyright.json     sample copyright config
   Example Trip.kml   sample route showing the KML structure the build script reads
 ```
 
 ## What is (and isn't) in git
 
 Only the page, the scripts and the examples are tracked. Everything under `media/` is
-gitignored — photos, videos, RAW files, KMZ routes, `exif.csv` and all generated output —
+gitignored — photos, videos, RAW files, KMZ routes, `exif.csv`, `copyright.json` and all generated output —
 so a fresh clone starts with empty `media/photos/` and `media/routes/` folders. To get a
 working gallery you need to supply:
 
@@ -33,6 +35,7 @@ working gallery you need to supply:
 | `media/photos/*.mp4`, `*.mov` | no | Your videos. Date, GPS and description are read from the file's own metadata (phones write these; `scripts/update_exif.py` can add them from the CSV). Other video formats are ignored. |
 | `media/routes/*.kmz` | yes | One per trip. Export from Google My Maps (⋮ → *Export to KML/KMZ*), or zip a hand-written KML like [examples/Example Trip.kml](examples/Example%20Trip.kml). |
 | `media/exif.csv` | no | Caption / GPS sidecar. Copy [examples/exif.csv](examples/exif.csv) and edit. |
+| `media/copyright.json` | no | Creator, copyright notice, contact email, rights URL and usage terms for `scripts/update_exif.py` to embed. Copy [examples/copyright.json](examples/copyright.json) and edit. |
 
 `media/derived/` and `media/manifest.json` are rebuilt from those by the script below;
 never edit them by hand.
@@ -71,7 +74,18 @@ that writes to your files or the live site:
    ```
 
 3. **(Optional) Write the sidecar into the files.** If your photos lack GPS or a description
-   in EXIF, push the CSV values into the files themselves so the build can read them:
+   in EXIF, push the CSV values into the files themselves so the build can read them.
+   If `media/copyright.json` exists, the same run also embeds its copyright details in
+   **every** photo and video in `media/photos/` (in the CSV or not): Exif `Artist` /
+   `Copyright`, IPTC-IIM `By-line` / `Copyright Notice` and XMP `dc:creator` / `dc:rights` /
+   `xmpRights` for photos, and QuickTime `Artist` / `Copyright` plus the same XMP for videos.
+   The `email` goes into XMP IPTC Core `CreatorContactInfo` (the creator email Lightroom and
+   Bridge show) and, for photos, IPTC-IIM `Contact`, since IIM has no email field. Use `url`
+   only for a web page about the rights; either can be left empty.
+   `{year}` in a value becomes the year the file was taken (the CSV's `Date Taken`, else the
+   file's own date). Empty fields are left alone in the files. The resized web copies keep
+   these tags. This part needs [exiftool](https://exiftool.org) (`brew install exiftool` /
+   `apt install libimage-exiftool-perl`):
 
    ```bash
    pip install -r requirements.txt

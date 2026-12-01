@@ -135,7 +135,7 @@
 </div>
 
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props="{&quot;startMode&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;globe&quot;,&quot;gallery&quot;],&quot;default&quot;:&quot;globe&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Behaviour&quot;},&quot;relief&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;Hypsometric&quot;,&quot;Monochrome&quot;],&quot;default&quot;:&quot;Hypsometric&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Map&quot;},&quot;accent&quot;:{&quot;editor&quot;:&quot;color&quot;,&quot;options&quot;:[&quot;#e8a33d&quot;,&quot;#f26c4f&quot;,&quot;#7f9cf5&quot;,&quot;#e5e2dc&quot;],&quot;default&quot;:&quot;#e8a33d&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Map&quot;}}">
+<script type="text/x-dc" data-dc-script data-props="{&quot;startMode&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;globe&quot;,&quot;gallery&quot;],&quot;default&quot;:&quot;globe&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Behaviour&quot;},&quot;accent&quot;:{&quot;editor&quot;:&quot;color&quot;,&quot;options&quot;:[&quot;#e8a33d&quot;,&quot;#f26c4f&quot;,&quot;#7f9cf5&quot;,&quot;#e5e2dc&quot;],&quot;default&quot;:&quot;#e8a33d&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Map&quot;}}">
 // Photos, videos and routes come from ./media. Run `python3 scripts/build_media.py` after
 // adding files there; it writes media/manifest.json (+ resized copies, posters, transcodes and route lines).
 // Each manifest item has type "photo" or "video"; a video's src is playable and it may carry a poster.
@@ -143,11 +143,6 @@ const MANIFEST_URL = 'media/manifest.json';
 
 // First route gets the accent colour, the rest walk this list.
 const ROUTE_COLORS = ['#48b3a2', '#7f9cf5', '#f26c4f', '#e5e2dc', '#c78bd9'];
-
-const RAMPS = {
-  Hypsometric: [-9000,'#050d18', -1000,'#0a1f31', -60,'#123246', 0,'#1c3a29', 180,'#33552f', 700,'#55602e', 1400,'#726036', 2400,'#7d5636', 3300,'#7f6e60', 4300,'#9ba1a6', 5300,'#d9dee1', 6600,'#ffffff'],
-  Monochrome: [-9000,'#06070a', -60,'#0d1014', 0,'#171a1f', 500,'#242931', 1500,'#353c45', 3000,'#4c555f', 4500,'#79848f', 6600,'#d2d8de']
-};
 
 const CITIES = [
   ['Moscow',37.62,55.75,1],['Istanbul',28.98,41.01,1],['Tehran',51.39,35.69,1],['Beijing',116.40,39.90,1],
@@ -323,7 +318,6 @@ class Component extends DCLogic {
   }
 
   initMap() {
-    const theme = this.props.relief || 'Hypsometric';
     const map = new maplibregl.Map({
       container: this.mapEl,
       center: [20, 5],
@@ -336,8 +330,9 @@ class Component extends DCLogic {
         projection: { type: 'globe' },
         sky: { 'sky-color': '#0a1424', 'horizon-color': '#2b4664', 'fog-color': '#0a0d12', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.5, 'fog-ground-blend': 0.2, 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.85, 5, 0.4, 7, 0] },
         sources: {
-          dem: { type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding: 'terrarium', tileSize: 256, maxzoom: 11,
-                 attribution: 'Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a> (SRTM/ASTER)' },
+          // EOX Sentinel-2 cloudless: open satellite mosaic, no API key
+          satellite: { type: 'raster', tiles: ['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg'], tileSize: 256, maxzoom: 14,
+                 attribution: '<a href="https://s2maps.eu">Sentinel-2 cloudless</a> by <a href="https://eox.at">EOX</a> (Copernicus Sentinel data 2024)' },
           borders: { type: 'vector', url: 'https://demotiles.maplibre.org/tiles/tiles.json', attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }
         },
         glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
@@ -350,16 +345,8 @@ class Component extends DCLogic {
 
     map.on('load', () => {
       map.resize();
-      try {
-        map.addLayer({ id: 'relief', type: 'color-relief', source: 'dem',
-          paint: { 'color-relief-color': ['interpolate', ['linear'], ['elevation'], ...RAMPS[theme]], 'color-relief-opacity': 1 } });
-      } catch (err) {
-        map.addSource('topo', { type: 'raster', tiles: ['https://tile.opentopomap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 15,
-          attribution: '© <a href="https://opentopomap.org">OpenTopoMap</a> · OSM contributors' });
-        map.addLayer({ id: 'relief', type: 'raster', source: 'topo', paint: { 'raster-opacity': 0.9, 'raster-saturation': -0.2, 'raster-brightness-max': 0.92 } });
-      }
-      map.addLayer({ id: 'hillshade', type: 'hillshade', source: 'dem',
-        paint: { 'hillshade-exaggeration': 0.42, 'hillshade-shadow-color': '#04060a', 'hillshade-highlight-color': '#fff6e4', 'hillshade-accent-color': '#0a0c10' } });
+      map.addLayer({ id: 'satellite', type: 'raster', source: 'satellite',
+        paint: { 'raster-brightness-max': 0.85, 'raster-saturation': -0.1, 'raster-fade-duration': 200 } });
       map.addLayer({ id: 'borders', type: 'line', source: 'borders', 'source-layer': 'countries',
         paint: { 'line-color': 'rgba(255,255,255,0.30)', 'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.5, 4, 0.9, 8, 1.4] } });
 

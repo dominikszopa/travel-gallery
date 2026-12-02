@@ -42,9 +42,24 @@ NOISE = ("warning: Config as Code", "→ Migrate", "Existing files keep", "Selec
 
 # --------------------------------------------------------------------------- railway CLI
 
-def railway(args: list[str], *, service: str, volume: str) -> subprocess.CompletedProcess:
+LIST_TIMEOUT = 120      # seconds; a list/delete call normally takes ~5 s
+UPLOAD_TIMEOUT = 3 * 3600  # seconds; a whole-directory upload can be hundreds of MB at a few hundred KB/s
+POLL_SECS = 15          # how often a running single-file upload checks the file's size on the volume
+STALL_SECS = 300        # stop an upload whose remote file has not grown for this long
+NOT_FOUND = ("not found", "no such file", "does not exist")
+
+
+class RemoteError(RuntimeError):
+    """The volume could not be read, so we cannot tell what is (not) there."""
+
+
+def railway(args: list[str], *, service: str, volume: str, timeout: float = LIST_TIMEOUT) -> subprocess.CompletedProcess:
     cmd = ["railway", "volume", "--service", service, "files", "--volume", volume, *args]
-    return subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        # stdin=DEVNULL: never sit on an interactive prompt (e.g. "Select a volume") if the CLI shows one
+        return subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", f"railway CLI timed out after {timeout:.0f}s")
 
 
 def cli_error(r: subprocess.CompletedProcess) -> str:
@@ -53,14 +68,20 @@ def cli_error(r: subprocess.CompletedProcess) -> str:
 
 
 def remote_listing(directory: str, **cli) -> dict[str, dict] | None:
-    """{name: entry} for files directly inside /<directory>; None if the directory does not exist."""
+    """{name: entry} for files directly inside /<directory>; None if the directory does not exist.
+
+    Raises RemoteError for anything else (network trouble, timeouts, unparseable output):
+    treating those as "absent" made the planner bulk-upload directories that already exist.
+    """
     r = railway(["list", "/" + directory, "--json"], **cli)
     if r.returncode != 0:
-        return None
+        if any(n in (r.stdout + r.stderr).lower() for n in NOT_FOUND):
+            return None
+        raise RemoteError(f"could not list /{directory}: {cli_error(r)}")
     try:
         data = json.loads(r.stdout[r.stdout.index("{"):])
     except (ValueError, json.JSONDecodeError):
-        return None
+        raise RemoteError(f"could not parse the listing of /{directory}: {r.stdout[:200]!r}") from None
     return {e["name"]: e for e in data.get("files", []) if e.get("type") != "directory"}
 
 
@@ -188,7 +209,8 @@ class Progress:
         self.start = time.monotonic()
         self.lock = threading.Lock()
         self.tty = sys.stderr.isatty()
-        self.current: str = ""
+        self.active: list[str] = []  # uploads still running, in start order
+        self.inflight: dict[str, int] = {}  # bytes already on the volume for uploads still running
         self.last_line_len = 0
         self.last_plain = -1.0
         self.stop = threading.Event()
@@ -211,20 +233,37 @@ class Progress:
         with self.lock:
             self.files += files
             self.bytes += nbytes
-            self.current = label
+            self._done(label)
         self.draw()
+
+    def partial(self, label: str, nbytes: int):
+        with self.lock:
+            self.inflight[label] = nbytes
+        self.draw()
+
+    def forget(self, label: str):
+        """A failed upload: stop counting it and stop showing it as running."""
+        with self.lock:
+            self._done(label)
+
+    def _done(self, label: str):
+        self.inflight.pop(label, None)
+        if label in self.active:
+            self.active.remove(label)
 
     def working(self, label: str):
         with self.lock:
-            self.current = label
+            self.active.append(label)
         self.draw()
 
     def draw(self, final: bool = False):
         with self.lock:
             elapsed = time.monotonic() - self.start
-            fb = self.bytes / self.total_bytes if self.total_bytes else 1.0
+            sent = self.bytes + sum(self.inflight.values())
+            fb = sent / self.total_bytes if self.total_bytes else 1.0
             ff = self.files / self.total_files if self.total_files else 1.0
-            frac = min(1.0, (fb + ff) / 2)  # blend: per-call overhead makes file count matter as much as bytes
+            # few, big files: bytes are the honest measure; many small ones: per-call overhead makes the count matter too
+            frac = min(1.0, fb if self.total_files <= 10 else (fb + ff) / 2)
             eta = (elapsed / frac - elapsed) if 0 < frac < 1 else 0.0
             width = 28
             filled = int(width * frac)
@@ -234,9 +273,10 @@ class Progress:
             else:
                 tail = f"ETA {fmt_secs(eta)}" if frac > 0.02 else "ETA …"
             line = (f"[{bar}] {frac * 100:3.0f}%  {self.files}/{self.total_files} files  "
-                    f"{fmt_bytes(self.bytes)}/{fmt_bytes(self.total_bytes)}  {fmt_secs(elapsed)}  {tail}")
-            if not final and self.current:
-                line += f"  {self.current}"
+                    f"{fmt_bytes(sent)}/{fmt_bytes(self.total_bytes)}  {fmt_secs(elapsed)}  {tail}")
+            if not final and self.active:
+                more = f" +{len(self.active) - 1} more" if len(self.active) > 1 else ""
+                line += f"  uploading {self.active[0]}{more}"
             if self.tty:
                 cols = shutil.get_terminal_size((100, 20)).columns
                 line = line[:cols - 1]
@@ -251,9 +291,44 @@ class Progress:
 
 # --------------------------------------------------------------------------- upload
 
-def upload_file(rel: str, **cli) -> str | None:
-    r = railway(["upload", str(MEDIA / rel), "/" + rel, "--overwrite"], **cli)
-    return None if r.returncode == 0 else cli_error(r)
+def upload_file(rel: str, bar: "Progress | None" = None, *, service: str, volume: str) -> str | None:
+    """Upload one file, polling its size on the volume to show progress and to detect stalls.
+
+    A single upload can take a long time (a 590 MB video at ~300 KB/s is half an hour), so there
+    is no fixed timeout: the upload is only stopped if the remote file stops growing.
+    """
+    cli = {"service": service, "volume": volume}
+    cmd = ["railway", "volume", "--service", service, "files", "--volume", volume,
+           "upload", str(MEDIA / rel), "/" + rel, "--overwrite"]
+    total = (MEDIA / rel).stat().st_size
+    d, _, name = rel.rpartition("/")
+    started = datetime.now(timezone.utc).replace(microsecond=0)
+    with tempfile.TemporaryFile("w+") as out:
+        p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True)
+        last_size, last_change = -1, time.monotonic()
+        while True:
+            try:
+                p.wait(timeout=POLL_SECS)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                entry = (remote_listing(d, **cli) or {}).get(name) or {}
+                modified = datetime.fromisoformat(entry["modifiedAt"].replace("Z", "+00:00"))
+                size = entry["size"] if modified >= started else None  # ignore the old copy until it is replaced
+            except (RemoteError, KeyError, ValueError):
+                size = None
+            if size is not None and size != last_size:
+                last_size, last_change = size, time.monotonic()
+                if bar:
+                    bar.partial(rel, min(size, total))
+            elif time.monotonic() - last_change > STALL_SECS:
+                p.kill()
+                p.wait()
+                return f"stalled: no progress for {STALL_SECS // 60} min (at {fmt_bytes(max(last_size, 0))} of {fmt_bytes(total)})"
+        out.seek(0)
+        text = out.read()
+    return None if p.returncode == 0 else cli_error(subprocess.CompletedProcess(cmd, p.returncode, text, ""))
 
 
 def upload_dir(d: str, entries: list[tuple[str, int]], stage: Path, **cli) -> str | None:
@@ -266,10 +341,20 @@ def upload_dir(d: str, entries: list[tuple[str, int]], stage: Path, **cli) -> st
     for rel, _ in entries:
         (local / Path(rel).name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(MEDIA / rel, local / Path(rel).name)
-    r = railway(["upload", str(local), "/" + d], **cli)
+    r = railway(["upload", str(local), "/" + d], timeout=UPLOAD_TIMEOUT, **cli)
     if r.returncode != 0:
-        return cli_error(r)
-    remote = remote_listing(d, **cli) or {}
+        err = cli_error(r)
+        if "already exists" not in err:
+            return err
+        # The directory is there after all (the CLI would nest a copy inside it); go file by file.
+        for rel, _ in entries:
+            if err := upload_file(rel, **cli):
+                return f"{rel}: {err}"
+        return None
+    try:
+        remote = remote_listing(d, **cli) or {}
+    except RemoteError as e:
+        return f"uploaded, but could not verify: {e}"
     missing = [rel for rel, _ in entries if Path(rel).name not in remote]
     return f"{len(missing)} file(s) missing after upload (e.g. {missing[0]})" if missing else None
 
@@ -287,16 +372,15 @@ def run(plan: Plan, *, parallel: int, **cli) -> int:
             stage = Path(tmp)
             jobs = {}
             for d, entries in plan.dirs.items():  # biggest jobs first
-                label = f"{d}/ ({len(entries)} files, {fmt_bytes(sum(b for _, b in entries))}, one call)"
-                jobs[pool.submit(lambda d=d, e=entries, l=label: (bar.working(l), upload_dir(d, e, stage, **cli))[1])] = (d + "/", len(entries), sum(b for _, b in entries))
+                jobs[pool.submit(lambda d=d, e=entries: (bar.working(d + "/"), upload_dir(d, e, stage, **cli))[1])] = (d + "/", len(entries), sum(b for _, b in entries))
             for rel, b in singles:
-                jobs[pool.submit(lambda rel=rel: (bar.working(rel), upload_file(rel, **cli))[1])] = (rel, 1, b)
+                jobs[pool.submit(lambda rel=rel: (bar.working(rel), upload_file(rel, bar, **cli))[1])] = (rel, 1, b)
             for fut in as_completed(jobs):
                 label, nfiles, nbytes = jobs[fut]
                 err = fut.result()
                 if err:
                     failures.append((label, err))
-                    bar.working(f"FAILED {label}")
+                    bar.forget(label)
                 else:
                     bar.advance(nfiles, nbytes, label)
         for label, err in failures:
@@ -336,7 +420,11 @@ def main() -> int:
 
     files = wanted()
     print(f"==> Comparing {len(files)} referenced files with volume '{a.volume}'")
-    plan = make_plan(files, bulk=not a.no_bulk, parallel=a.parallel, **cli)
+    try:
+        plan = make_plan(files, bulk=not a.no_bulk, parallel=a.parallel, **cli)
+    except RemoteError as e:
+        print(f"✗ {e}\n  Nothing was uploaded. Railway may be having trouble; try again in a few minutes.", file=sys.stderr)
+        return 1
     print_estimate(plan, sum(files.values()))
     if a.dry_run:
         return 0

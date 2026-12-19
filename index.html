@@ -22,12 +22,12 @@
   a:hover { color:#f4c078; }
   .maplibregl-ctrl-attrib { font-family:"IBM Plex Mono",monospace; font-size:9px; background:rgba(8,9,11,.55) !important; color:#8d8880 !important; }
   .maplibregl-ctrl-attrib a { color:#8d8880 !important; }
-  .om-pin { position:relative; width:46px; height:46px; border-radius:999px; overflow:hidden; cursor:pointer; background:#14161a; border:1.5px solid rgba(255,255,255,.85); box-shadow:0 2px 14px rgba(0,0,0,.6); transition:transform .22s cubic-bezier(.2,.8,.2,1); }
+  .om-pin { position:relative; width:var(--pin, 46px); height:var(--pin, 46px); border-radius:999px; overflow:hidden; cursor:pointer; background:#14161a; border:1.5px solid rgba(255,255,255,.85); box-shadow:0 2px 14px rgba(0,0,0,.6); transition:transform .22s cubic-bezier(.2,.8,.2,1); }
   .om-pin:hover { transform:scale(1.14); }
   .om-spread { position:relative; transition:transform .32s cubic-bezier(.2,.8,.2,1); }
   .om-origin { position:absolute; left:50%; top:calc(100% + 5px); width:7px; height:7px; margin:-3.5px 0 0 -3.5px; border-radius:999px; background:#f5f1ea; box-shadow:0 0 0 1.5px rgba(6,8,11,.85); opacity:0; transition:opacity .32s; pointer-events:none; }
   .om-origin.on { opacity:1; }
-  .om-pin-count { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; border-radius:999px; background:rgba(8,9,11,.3); color:rgba(255,255,255,.78); font:600 20px/1 'Instrument Sans',sans-serif; text-shadow:0 1px 4px rgba(0,0,0,.7); pointer-events:none; }
+  .om-pin-count { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; border-radius:999px; background:rgba(8,9,11,.3); color:rgba(255,255,255,.78); font:600 calc(var(--pin, 46px) * .43)/1 'Instrument Sans',sans-serif; text-shadow:0 1px 4px rgba(0,0,0,.7); pointer-events:none; }
   .om-pin-count:empty { display:none; }
   .om-pin img { width:100%; height:100%; object-fit:cover; display:block; }
   .om-play { display:block; width:0; height:0; border-style:solid; border-width:5px 0 5px 8px; border-color:transparent transparent transparent currentColor; }
@@ -106,7 +106,7 @@
           </sc-if>
           <sc-if value="{{ p.isVideo }}">
             <!-- sc-camel- keeps src/poster out of the raw DOM, else the browser fetches the literal placeholders before the runtime compiles the template -->
-            <video sc-camel-src="{{ p.playSrc }}" sc-camel-poster="{{ p.playPoster }}" controls="{{ p.isVideo }}" playsInline="{{ p.isVideo }}" preload="metadata" data-video="1" data-idx="{{ p.idx }}" onFocus="{{ blurPlayer }}" style="max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; display:block; background:#000;"></video>
+            <video sc-camel-src="{{ p.playSrc }}" sc-camel-poster="{{ p.playPoster }}" controls="{{ p.isVideo }}" controlsList="nofullscreen" playsInline="{{ p.isVideo }}" preload="metadata" data-video="1" data-idx="{{ p.idx }}" onFocus="{{ blurPlayer }}" style="max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; display:block; background:#000;"></video>
           </sc-if>
         </div>
       </sc-for>
@@ -167,10 +167,22 @@ const shortPlace = (s) => String(s || '').split(',')[0].trim();
 // Pins closer than PIN_NEAR px on screen (almost or fully on top of each other) are one stack; from SPREAD_ZOOM in,
 // a stack fans out around its centre. Pins that merely overlap stay where they are.
 const SPREAD_ZOOM = 6;
+// these are for a PIN_BASE px pin and scale with the pin's size at the current zoom
 const PIN_NEAR = 12;
 const PIN_SLOT = 52;
 // a pin within PIN_HIDDEN px of one drawn above it is completely covered; only those count toward a pin's number
 const PIN_HIDDEN = 6;
+// photo pins grow as the map zooms in: [zoom, diameter px] stops, linear between them and clamped at the ends
+const PIN_BASE = 46;
+const PIN_SIZES = [[1, 22], [3, 30], [5, PIN_BASE], [9, 128]];
+const pinSize = (z) => {
+  if (z <= PIN_SIZES[0][0]) return PIN_SIZES[0][1];
+  for (let k = 1; k < PIN_SIZES.length; k++) {
+    const [z1, s1] = PIN_SIZES[k], [z0, s0] = PIN_SIZES[k - 1];
+    if (z <= z1) return s0 + (s1 - s0) * (z - z0) / (z1 - z0);
+  }
+  return PIN_SIZES[PIN_SIZES.length - 1][1];
+};
 
 // gallery masonry: columns are at least TILE_MIN px wide with TILE_GAP px between tiles (and between rows)
 const TILE_MIN = 330;
@@ -179,6 +191,8 @@ const TILE_GAP = 14;
 const ZOOM_MAX = 5;
 const ZOOM_TAP = 2.5;   // double-tap zooms to this, a second double-tap zooms back out
 const NO_ZOOM = { zs: 1, zx: 0, zy: 0 };
+// height of the native player's control bar at the bottom of a video: swipes starting there are left to the player
+const VIDEO_CONTROLS_H = 72;
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
 
 class Component extends DCLogic {
@@ -466,10 +480,17 @@ class Component extends DCLogic {
       el.addEventListener('click', (ev) => { ev.stopPropagation(); this.open(i); });
       return new maplibregl.Marker({ element: marker, anchor: 'bottom', offset: [0, -5] }).setLngLat([p.lon, p.lat]).addTo(this.map);
     });
+    this.sizePins();
     // regroup once a zoom settles; while zooming only collapse, so stacks don't chase the camera
-    this.map.on('zoom', () => { if (this.spreadOut && this.map.getZoom() < SPREAD_ZOOM) this.spreadPins(); });
+    this.map.on('zoom', () => { this.sizePins(); if (this.spreadOut && this.map.getZoom() < SPREAD_ZOOM) this.spreadPins(); });
     this.map.on('zoomend', () => this.spreadPins());
     this.spreadPins();
+  }
+
+  // pins shrink when zoomed out so the overview isn't a carpet of thumbnails, and grow as you zoom in
+  sizePins() {
+    this.pinPx = pinSize(this.map.getZoom());
+    this.mapEl.style.setProperty('--pin', this.pinPx.toFixed(1) + 'px');
   }
 
   // Pins that land on top of each other fan out in rings around their shared centre once the map is zoomed in;
@@ -481,6 +502,8 @@ class Component extends DCLogic {
     const counts = new Map();
     const pts = pins.map(m => map.project(m.getLngLat()));
     this.spreadOut = map.getZoom() >= SPREAD_ZOOM;
+    const k = (this.pinPx || PIN_BASE) / PIN_BASE;
+    const near = PIN_NEAR * k, slot = PIN_SLOT * k, hidden = PIN_HIDDEN * k;
     if (!this.spreadOut) {
       // later markers draw on top, so walk from the last one down; each unclaimed pin takes the unclaimed pins it hides
       const claimed = new Set();
@@ -488,7 +511,7 @@ class Component extends DCLogic {
         if (claimed.has(a)) continue;
         let n = 1;
         for (let b = a - 1; b >= 0; b--)
-          if (!claimed.has(b) && Math.hypot(pts[a].x - pts[b].x, pts[a].y - pts[b].y) < PIN_HIDDEN) { claimed.add(b); n++; }
+          if (!claimed.has(b) && Math.hypot(pts[a].x - pts[b].x, pts[a].y - pts[b].y) < hidden) { claimed.add(b); n++; }
         if (n > 1) counts.set(pins[a], n);
       }
     } else {
@@ -497,7 +520,7 @@ class Component extends DCLogic {
       const find = (i) => root[i] === i ? i : (root[i] = find(root[i]));
       for (let a = 0; a < pins.length; a++)
         for (let b = a + 1; b < pins.length; b++)
-          if (Math.hypot(pts[a].x - pts[b].x, pts[a].y - pts[b].y) < PIN_NEAR) root[find(b)] = find(a);
+          if (Math.hypot(pts[a].x - pts[b].x, pts[a].y - pts[b].y) < near) root[find(b)] = find(a);
       const stacks = new Map();
       pins.forEach((_, i) => { const r = find(i); stacks.has(r) ? stacks.get(r).push(i) : stacks.set(r, [i]); });
       stacks.forEach(idx => {
@@ -507,8 +530,8 @@ class Component extends DCLogic {
         // fill rings outward; each ring holds as many pins as fit around it without touching
         let ring = 1, placed = 0;
         while (placed < idx.length) {
-          const radius = ring * PIN_SLOT * (idx.length === 2 ? 0.5 : 0.75);
-          const fit = Math.max(idx.length === 2 ? 2 : 3, Math.floor(2 * Math.PI * radius / PIN_SLOT));
+          const radius = ring * slot * (idx.length === 2 ? 0.5 : 0.75);
+          const fit = Math.max(idx.length === 2 ? 2 : 3, Math.floor(2 * Math.PI * radius / slot));
           const n = Math.min(fit, idx.length - placed);
           for (let k = 0; k < n; k++) {
             const t = (n === 2 ? Math.PI : -Math.PI / 2) + (2 * Math.PI * k) / n + (ring % 2 ? 0 : Math.PI / n);
@@ -640,8 +663,15 @@ class Component extends DCLogic {
   down = (e) => {
     if (this.state.open === null) return;
     if (e.target.closest && e.target.closest('button')) return;
-    // the video player keeps its own gestures (scrub, play); swipe and tap on the space around it
-    if (e.target.closest && e.target.closest('[data-video]')) return;
+    // a video can fill the whole screen (always in full screen), so a swipe across it still moves between photos;
+    // its taps stay with the player (play, pause) and its bottom strip, where the scrubber and buttons sit, is
+    // left alone entirely
+    const vid = e.target.closest && e.target.closest('[data-video]');
+    if (vid) {
+      if (e.pointerType === 'mouse' || this.ptrs.size) return;
+      const r = vid.getBoundingClientRect();
+      if (e.clientY > r.bottom - VIDEO_CONTROLS_H) return;
+    }
     this.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.ptrs.size >= 2) {
       // a second finger turns whatever the first one started into a pinch
@@ -652,7 +682,7 @@ class Component extends DCLogic {
     }
     const cur = this.state.photos[this.state.open];
     const onMedia = !!(e.target.closest && e.target.closest('[data-img]')) || (cur && cur.type === 'video');
-    this.start = { x: e.clientX, y: e.clientY, t: Date.now(), img: onMedia };
+    this.start = { x: e.clientX, y: e.clientY, t: Date.now(), img: onMedia, video: !!vid };
     if (this.state.zs > 1) {
       // zoomed in: one finger (or the mouse) pans the photo instead of swiping
       this.pan = { x: e.clientX, y: e.clientY, zx: this.state.zx, zy: this.state.zy };
@@ -708,7 +738,8 @@ class Component extends DCLogic {
     const w = window.innerWidth;
     this.setState({ drag: false, axis: null, dx: 0, dy: 0 });
     if (!axis) {
-      this.tap(e);
+      // a tap on the video itself belongs to the player
+      if (!this.start.video) this.tap(e);
     } else if (axis === 'x' && Math.abs(dx) > Math.min(110, w * 0.22)) {
       this.go(dx < 0 ? 1 : -1);
     } else if (axis === 'y' && Math.abs(dy) > 96) {

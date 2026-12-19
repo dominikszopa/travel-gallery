@@ -179,6 +179,7 @@ const TILE_GAP = 14;
 const ZOOM_MAX = 5;
 const ZOOM_TAP = 2.5;   // double-tap zooms to this, a second double-tap zooms back out
 const NO_ZOOM = { zs: 1, zx: 0, zy: 0 };
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
 
 class Component extends DCLogic {
   state = { mode: 'globe', open: null, info: false, dx: 0, dy: 0, drag: false, jump: false, axis: null, photos: [], routes: [],
@@ -194,6 +195,10 @@ class Component extends DCLogic {
       if (e.key === 'ArrowLeft') this.go(-1);
     };
     window.addEventListener('keydown', this.onKey);
+    // leaving full screen from the browser (Esc, Android back) closes the viewer too, so one press gets out
+    this.onFsChange = () => { if (!fsElement() && this.fsOwned) { this.fsOwned = false; if (this.state.open !== null) this.close(); } };
+    document.addEventListener('fullscreenchange', this.onFsChange);
+    document.addEventListener('webkitfullscreenchange', this.onFsChange);
     this.loadManifest();
     this.boot();
   }
@@ -210,6 +215,8 @@ class Component extends DCLogic {
   };
   componentWillUnmount() {
     window.removeEventListener('keydown', this.onKey);
+    document.removeEventListener('fullscreenchange', this.onFsChange);
+    document.removeEventListener('webkitfullscreenchange', this.onFsChange);
     if (this.galleryObserver) this.galleryObserver.disconnect();
     if (this.tileObserver) this.tileObserver.disconnect();
     if (this.map) this.map.remove();
@@ -545,7 +552,29 @@ class Component extends DCLogic {
   }
 
   // jump: opening from a pin or the gallery lands on the photo directly instead of sliding the track to it
-  open = (i) => { this.pauseVideos(); this.setState({ open: i, info: false, dx: 0, dy: 0, jump: true, ...NO_ZOOM }, () => this.playCurrent()); this.flyTo(i); this.scheduleInfo(); };
+  // The viewer takes the whole screen where the browser allows it (Android, desktop, iPad; iPhone Safari only
+  // lets videos go full screen). Only a full screen the viewer started is left again when it closes.
+  enterFs() {
+    if (fsElement()) return;
+    const el = document.documentElement;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req) return;
+    this.fsOwned = true;
+    try {
+      const r = req.call(el, { navigationUI: 'hide' });
+      if (r && r.catch) r.catch(() => { this.fsOwned = false; });
+    } catch (_) { this.fsOwned = false; }
+  }
+  exitFs() {
+    if (!this.fsOwned) return;
+    this.fsOwned = false;
+    if (!fsElement()) return;
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (!exit) return;
+    try { const r = exit.call(document); if (r && r.catch) r.catch(() => {}); } catch (_) {}
+  }
+
+  open = (i) => { this.enterFs(); this.pauseVideos(); this.setState({ open: i, info: false, dx: 0, dy: 0, jump: true, ...NO_ZOOM }, () => this.playCurrent()); this.flyTo(i); this.scheduleInfo(); };
   // the description fades in 3s after a photo opens; any tap or leaving the photo cancels the pending reveal
   scheduleInfo() {
     clearTimeout(this.infoTimer);
@@ -558,13 +587,14 @@ class Component extends DCLogic {
     if (!p || p.lat == null || p.lon == null) return;
     clearTimeout(this.infoTimer);
     this.pauseVideos();
+    this.exitFs();
     this.setState({ open: null, info: false, dx: 0, dy: 0, mode: 'globe', ...NO_ZOOM });
     if (this.map) {
       this.map.resize();
       this.map.easeTo({ center: [p.lon, p.lat], zoom: 6, duration: 1600 });
     }
   };
-  close = () => { clearTimeout(this.infoTimer); this.pauseVideos(); this.setState({ open: null, info: false, dx: 0, dy: 0, ...NO_ZOOM }); };
+  close = () => { clearTimeout(this.infoTimer); this.pauseVideos(); this.exitFs(); this.setState({ open: null, info: false, dx: 0, dy: 0, ...NO_ZOOM }); };
   go = (d) => {
     const n = Math.min(this.state.photos.length - 1, Math.max(0, this.state.open + d));
     if (n !== this.state.open) this.pauseVideos();

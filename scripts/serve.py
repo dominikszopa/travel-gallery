@@ -5,10 +5,14 @@ The stock server ignores Range and always answers 200 with the whole file, so br
 seek in a video (clicking the timeline does nothing). Production runs Caddy, which handles Range.
 
   python3 scripts/serve.py [port] [--bind ADDR]
+
+It listens on every interface by default, so a phone on the same Wi-Fi can open the printed
+network address. Pass --bind 127.0.0.1 to keep it to this machine.
 """
 import argparse
 import os
 import re
+import socket
 import sys
 from functools import partial
 from http import HTTPStatus
@@ -78,15 +82,34 @@ class QuietServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def lan_ip():
+    """This machine's address on the local network: the one it would use to reach the internet.
+    connect() on a UDP socket only picks a route; nothing is sent."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 80))
+            ip = sock.getsockname()[0]
+            return None if ip.startswith("127.") else ip
+    except OSError:
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("port", nargs="?", type=int, default=8765)
-    ap.add_argument("--bind", default="127.0.0.1")
+    ap.add_argument("--bind", default="0.0.0.0", help="address to listen on (default: all interfaces)")
     args = ap.parse_args()
     root = Path(__file__).resolve().parent.parent
     handler = partial(RangeHandler, directory=str(root))
     with QuietServer((args.bind, args.port), handler) as httpd:
-        print(f"Serving {root} on http://{args.bind}:{args.port}/", flush=True)
+        print(f"Serving {root}", flush=True)
+        print(f"  this machine:  http://localhost:{args.port}/", flush=True)
+        if args.bind in ("0.0.0.0", ""):
+            ip = lan_ip()
+            if ip:
+                print(f"  other devices: http://{ip}:{args.port}/  (same Wi-Fi)", flush=True)
+        elif args.bind not in ("127.0.0.1", "localhost"):
+            print(f"  bound to:      http://{args.bind}:{args.port}/", flush=True)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

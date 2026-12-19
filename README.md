@@ -118,7 +118,8 @@ that writes to your files or the live site:
    python3 scripts/serve.py 8765
    ```
 
-   Then open http://localhost:8765/
+   Then open http://localhost:8765/. It also prints a network address (e.g. http://192.168.1.20:8765/)
+   that a phone on the same Wi-Fi can open; pass `--bind 127.0.0.1` to keep it to this machine.
 
 ## Deploying (Railway)
 

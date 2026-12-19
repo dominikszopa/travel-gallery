@@ -236,10 +236,12 @@ Derived files, all under `media/derived/`:
 |------|------|
 | `web/<name>.<ext>.jpg` | poster frame (≤3000 px), shown in the viewer before play |
 | `thumb/<name>.<ext>.jpg` | gallery tile / globe pin (≤640 px) |
-| `web/<name>.mp4` | H.264/AAC transcode fitting 1920 px, fast-start, made only when needed |
+| `web/<name>.mp4` | H.264/AAC transcode fitting 1920 px, ≤8 Mbps, fast-start, made only when needed |
 
 A video is transcoded when it is bigger than 1080p or 40 MB, is a `.mov`, or is not H.264
-(HEVC from an iPhone, for example); otherwise the original is served as it is. Thresholds
+(HEVC from an iPhone, for example); otherwise the original is served as it is. The
+transcode's bitrate is capped at 8 Mbps, and never above the original's own average
+bitrate, so a low-bitrate HEVC clip does not come out bigger than its source. Thresholds
 are constants at the top of `scripts/build_media.py`. When a poster frame cannot be
 extracted (no `ffmpeg` and not on a Mac) the video still appears, as a blank tile with a
 play badge.

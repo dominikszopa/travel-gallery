@@ -54,6 +54,7 @@ IMAGE_EXT, VIDEO_EXT = (".jpg", ".jpeg"), (".mp4", ".mov")
 WEB_MAX, THUMB_MAX = 3000, 640
 VIDEO_MAX_PX = 1920    # a video wider or taller than this is transcoded down to fit (1080p)
 VIDEO_MAX_MB = 40      # ... as is one whose original is bigger than this, or that is not H.264 in an .mp4
+VIDEO_MAX_KBPS = 8000  # transcode bitrate ceiling; also never above the original's own average bitrate
 POSTER_AT = 1.0        # seconds into a clip for its poster frame (skips the black first frame)
 SIMPLIFY_DEG = 0.0015  # ~150 m; keeps route JSON small
 NEAR_KM = 25           # farther than this from a waypoint -> "Near X"
@@ -708,16 +709,27 @@ def needs_transcode(src: Path, e: dict) -> bool:
     return too_big or src.suffix.lower() != ".mp4" or e.get("codec") not in WEB_CODECS
 
 
-def transcode(src: Path, dst: Path) -> bool:
-    """H.264/AAC .mp4 fitting in VIDEO_MAX_PX, fast-start: ffmpeg, else avconvert (macOS)."""
+def max_kbps(src: Path, e: dict) -> int:
+    """Video bitrate ceiling: VIDEO_MAX_KBPS, lowered to the original's average bitrate so a transcode
+    never comes out bigger than the file it was made from (low-bitrate HEVC would otherwise grow)."""
+    dur = e.get("duration") or 0
+    if dur <= 0:
+        return VIDEO_MAX_KBPS
+    return max(1000, min(VIDEO_MAX_KBPS, int(src.stat().st_size * 8 / dur / 1000) - 128))  # less the audio track
+
+
+def transcode(src: Path, dst: Path, e: dict) -> bool:
+    """H.264/AAC .mp4 fitting in VIDEO_MAX_PX, bitrate capped by max_kbps, fast-start: ffmpeg, else avconvert (macOS)."""
     if _fresh(src, dst):
         return True
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(dst.stem + ".part.mp4")  # never leave a half-written file under the final name
     if shutil.which("ffmpeg"):
         scale = f"scale='min({VIDEO_MAX_PX},iw)':'min({VIDEO_MAX_PX},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+        cap = max_kbps(src, e)
         ok = _run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vf", scale, "-c:v", "libx264", "-preset", "medium",
-                   "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-c:a", "aac", "-b:a", "128k", str(tmp)], src.name)
+                   "-crf", "23", "-maxrate", f"{cap}k", "-bufsize", f"{2 * cap}k", "-pix_fmt", "yuv420p",
+                   "-movflags", "+faststart", "-c:a", "aac", "-b:a", "128k", str(tmp)], src.name)
     elif shutil.which("avconvert"):
         ok = _run(["avconvert", "--preset", "Preset1920x1080", "--source", str(src), "--output", str(tmp), "--replace"], src.name)
     else:
@@ -783,7 +795,7 @@ def main():
             web = DERIVED / "web" / f"{p.stem}.mp4"
             have_poster = poster_frame(p, poster, WEB_MAX, min(POSTER_AT, (e.get("duration") or 2 * POSTER_AT) / 2))
             have_thumb = have_poster and resize(poster, thumb, THUMB_MAX, ffmpeg_ok=True)
-            have_web = needs_transcode(p, e) and transcode(p, web)
+            have_web = needs_transcode(p, e) and transcode(p, web, e)
             media = {
                 "type": "video",
                 "src": rel(web) if have_web else rel(p),

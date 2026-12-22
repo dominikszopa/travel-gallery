@@ -106,7 +106,7 @@
           </sc-if>
           <sc-if value="{{ p.isVideo }}">
             <!-- sc-camel- keeps src/poster out of the raw DOM, else the browser fetches the literal placeholders before the runtime compiles the template -->
-            <video sc-camel-src="{{ p.playSrc }}" sc-camel-poster="{{ p.playPoster }}" controls="{{ p.isVideo }}" controlsList="nofullscreen" playsInline="{{ p.isVideo }}" preload="metadata" data-video="1" data-idx="{{ p.idx }}" onFocus="{{ blurPlayer }}" style="max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; display:block; background:#000;"></video>
+            <video sc-camel-src="{{ p.playSrc }}" sc-camel-poster="{{ p.playPoster }}" controls="{{ p.isVideo }}" controlsList="nofullscreen" playsInline="{{ p.isVideo }}" preload="metadata" data-video="1" data-idx="{{ p.idx }}" onFocus="{{ blurPlayer }}" onClick="{{ clickPlayer }}" style="max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; display:block; background:#000;"></video>
           </sc-if>
         </div>
       </sc-for>
@@ -874,6 +874,19 @@ class Component extends DCLogic {
       // a focused native player keeps every key for its own controls (none reach the page) and its clicks
       // never bubble, so drop focus as soon as it gets it: Escape and the arrows keep working after pressing play
       blurPlayer: (e) => e.target.blur(),
+      // Chrome ignores mouse clicks on the picture when the player has no full-screen button (controlsList), so
+      // play/pause them here, unless the browser has already done it by the time the click is over. Taps, and
+      // clicks on the player's own controls, stay with the player.
+      clickPlayer: (e) => {
+        const v = e.currentTarget, paused = v.paused;
+        if (e.nativeEvent.pointerType !== 'mouse' || e.clientY > v.getBoundingClientRect().bottom - VIDEO_CONTROLS_H) return;
+        setTimeout(() => {
+          if (v.paused !== paused) return;
+          if (!paused) { v.pause(); return; }
+          const started = v.play();
+          if (started && started.catch) started.catch(() => {});
+        }, 0);
+      },
     };
   }
 }

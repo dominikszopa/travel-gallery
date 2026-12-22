@@ -6,13 +6,15 @@ Inputs  (hand-managed):
   media/photos/*.mp4|.mov   original videos (date, GPS, camera, description are read from the
                             MP4/QuickTime metadata, as written by phones or by scripts/update_exif.py)
   media/routes/*.kmz        Google My Maps exports, one per trip
-  media/exif.csv            optional sidecar: a "Filename" column plus "Description", "Location"
-                            and "Date Taken" per file
+  media/exif.csv            optional sidecar: a "Filename" column plus "Description", "Location",
+                            "Date Taken" and "Hidden" per file
 
 Captions come from, in order of precedence: exif.csv, the file's own description tag
 (EXIF ImageDescription, or the MP4 description/comment), and finally the computed place name.
 A "Date Taken" in exif.csv (YYYY-MM-DD, optionally followed by HH:MM or HH:MM:SS) beats the
 file's own date, for videos whose creation date was reset by an export or edit.
+A file whose "Hidden" cell in exif.csv is yes / y / true / x / 1 is left out of the manifest, so it
+appears on neither the globe nor the gallery (and the media sync removes it from the live site).
 
 Outputs (generated, safe to delete):
   media/derived/web/*.jpg   viewer-size copies  (max 3000 px); for videos, the poster frame
@@ -55,6 +57,7 @@ WEB_MAX, THUMB_MAX = 3000, 640
 VIDEO_MAX_PX = 1920    # a video wider or taller than this is transcoded down to fit (1080p)
 VIDEO_MAX_MB = 40      # ... as is one whose original is bigger than this, or that is not H.264 in an .mp4
 VIDEO_MAX_KBPS = 8000  # transcode bitrate ceiling; also never above the original's own average bitrate
+HIDDEN_YES = {"yes", "y", "true", "x", "1"}  # exif.csv "Hidden" values that leave a file out
 POSTER_AT = 1.0        # seconds into a clip for its poster frame (skips the black first frame)
 SIMPLIFY_DEG = 0.0015  # ~150 m; keeps route JSON small
 NEAR_KM = 25           # farther than this from a waypoint -> "Near X"
@@ -762,7 +765,7 @@ def csv_datetime(value: str, file_dt: datetime | None) -> datetime | None:
 
 
 def main():
-    descriptions, locations, dates = {}, {}, {}
+    descriptions, locations, dates, hidden = {}, {}, {}, set()
     csv_file = MEDIA / "exif.csv"
     if csv_file.exists():
         with csv_file.open(newline="", encoding="utf-8-sig") as fh:
@@ -776,14 +779,20 @@ def main():
                 taken = (row.get("Date Taken") or "").strip()
                 if name and taken:
                     dates[name] = taken
+                if name and (row.get("Hidden") or "").strip().lower() in HIDDEN_YES:
+                    hidden.add(name)
 
     routes = [parse_kmz(p) for p in sorted(ROUTES.glob("*.kmz"))]
     print(f"routes: {len(routes)}")
 
+    if hidden:
+        print(f"hidden via exif.csv: {len(hidden)} ({', '.join(sorted(hidden))})")
     photos = []
     rel = lambda q: str(q.relative_to(ROOT)).replace("\\", "/")
     for p in sorted(PHOTOS.iterdir()):
         if p.name.startswith(".") or p.suffix.lower() not in IMAGE_EXT + VIDEO_EXT:
+            continue
+        if p.name in hidden:
             continue
         dt = None
         if p.suffix.lower() in VIDEO_EXT:

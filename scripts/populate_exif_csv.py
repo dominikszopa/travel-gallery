@@ -19,7 +19,7 @@ from build_media import IMAGE_EXT, MEDIA, PHOTOS, VIDEO_EXT, camera_name, read_e
 
 CSV_PATH = MEDIA / "exif.csv"
 COLUMNS = ["Filename", "RAW filename", "Date Taken", "Location", "GPS Coordinates", "Description",
-           "Camera Model", "Tags", "Was Edited"]
+           "Camera Model", "Tags", "Was Edited", "Hidden"]
 
 
 def file_fields(path):

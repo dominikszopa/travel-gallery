@@ -59,6 +59,7 @@ that writes to your files or the live site:
    | `Description` | both scripts | The caption. Takes precedence over the photo's EXIF `ImageDescription`. |
    | `GPS Coordinates` | `scripts/update_exif.py` | `"lat, lon"` in decimal degrees. |
    | `Location` | `scripts/update_exif.py` | Free-text place name written into EXIF. |
+   | `Hidden` | `scripts/build_media.py` | `yes` (or `y`, `true`, `x`, `1`) leaves the file out of the globe and the gallery, and the next media deploy removes it from the live site. Clear the cell to bring it back. The file itself stays in `media/photos/`. |
    | `RAW filename`, `Date Taken`, `Camera Model`, `Tags`, `Was Edited` | neither | Bookkeeping only; keep or drop as you like. |
 
    To start from what the files already carry, pre-populate the CSV from their metadata

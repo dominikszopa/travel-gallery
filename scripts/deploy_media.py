@@ -46,6 +46,8 @@ LIST_TIMEOUT = 120      # seconds; a list/delete call normally takes ~5 s
 UPLOAD_TIMEOUT = 3 * 3600  # seconds; a whole-directory upload can be hundreds of MB at a few hundred KB/s
 POLL_SECS = 15          # how often a running single-file upload checks the file's size on the volume
 STALL_SECS = 300        # stop an upload whose remote file has not grown for this long
+UPLOAD_ATTEMPTS = 3     # the CLI's SSH connection sometimes drops mid-upload ("Timeout"); retry a single file this often
+RETRY_WAIT_SECS = 10    # pause before retrying a failed single-file upload
 NOT_FOUND = ("not found", "no such file", "does not exist")
 
 
@@ -292,6 +294,20 @@ class Progress:
 # --------------------------------------------------------------------------- upload
 
 def upload_file(rel: str, bar: "Progress | None" = None, *, service: str, volume: str) -> str | None:
+    """Upload one file, retrying transient failures (the CLI's SSH link can drop with "Timeout")."""
+    err = None
+    for attempt in range(1, UPLOAD_ATTEMPTS + 1):
+        if attempt > 1:
+            if bar:
+                bar.partial(rel, 0)  # the retry starts over with --overwrite
+            time.sleep(RETRY_WAIT_SECS)
+        err = _upload_file_once(rel, bar, service=service, volume=volume)
+        if err is None:
+            return None
+    return f"{err} (after {UPLOAD_ATTEMPTS} attempts)"
+
+
+def _upload_file_once(rel: str, bar: "Progress | None" = None, *, service: str, volume: str) -> str | None:
     """Upload one file, polling its size on the volume to show progress and to detect stalls.
 
     A single upload can take a long time (a 590 MB video at ~300 KB/s is half an hour), so there

@@ -67,11 +67,17 @@ ITEMS=(
   "Setup|Install Python requirements|pip install -r requirements.txt"
   "Setup|Railway infrastructure: plan changes|railway config plan"
   "Setup|Railway infrastructure: apply changes|!railway config apply"
+  "Test|Run the browser tests (about a minute and a half)|run_tests"
 )
 
 open_and_serve() {
   (sleep 1 && command -v open >/dev/null && open "http://localhost:$PORT/") &
   python3 scripts/serve.py "$PORT"
+}
+
+run_tests() {
+  ensure_venv .venv-tests requirements-test.txt || return 1
+  .venv-tests/bin/pytest
 }
 
 show_menu() {

@@ -6,4 +6,10 @@ media/
 examples/
 *.py
 requirements.txt
+requirements-test.txt
+pytest.ini
+tests/
+.venv-tests/
+.test-results/
+.pytest_cache/
 .DS_Store

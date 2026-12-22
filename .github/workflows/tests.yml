@@ -1,0 +1,51 @@
+# Browser tests (see "Tests" in README.md): Chrome on every pull request, Chrome and WebKit when started by hand.
+name: Tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a new push to a pull request replaces the run still going for the previous one
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: ${{ matrix.browser == 'webkit' && 'WebKit' || 'Chrome' }}
+    # Linux for both: this repo is private, and macOS minutes are billed at ten times the rate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # "chromium" is Playwright's name for it; tests/conftest.py picks the runner's installed Chrome
+        browser: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["chromium", "webkit"]' || '["chromium"]') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install test requirements
+        run: pip install -r requirements-test.txt
+      - name: Install WebKit
+        if: matrix.browser == 'webkit'
+        run: playwright install --with-deps webkit
+      - name: Run the tests
+        run: pytest --browser ${{ matrix.browser }}
+      - name: Keep screenshots and traces of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ matrix.browser }}
+          path: .test-results/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

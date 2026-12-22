@@ -12,3 +12,9 @@ media/copyright.json
 .DS_Store
 __pycache__/
 *.pyc
+
+# Tests
+.venv-tests/
+.pytest_cache/
+.test-results/
+tests/.cache/

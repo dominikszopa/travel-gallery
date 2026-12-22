@@ -122,6 +122,39 @@ that writes to your files or the live site:
    Then open http://localhost:8765/. It also prints a network address (e.g. http://192.168.1.20:8765/)
    that a phone on the same Wi-Fi can open; pass `--bind 127.0.0.1` to keep it to this machine.
 
+## Tests
+
+Browser tests check that the page's controls work and that videos really play. They open the
+page in your installed Google Chrome (in the background) and need `ffmpeg`:
+
+```bash
+python3 -m venv .venv-tests && .venv-tests/bin/pip install -r requirements-test.txt
+```
+
+```bash
+.venv-tests/bin/pytest
+```
+
+The last item in `./menu.sh` does both. Add `--headed` to watch the browser, or `-k video` to run
+only the tests with "video" in their name. A failed test leaves a screenshot and a trace in
+`.test-results/`; open a trace with `.venv-tests/bin/playwright show-trace <trace.zip>`.
+
+The tests never touch your `media/`: they generate a small gallery in a temporary folder and run
+the real `scripts/build_media.py` on it. Map tiles and fonts are stand-ins, and React and MapLibre
+are downloaded once into `tests/.cache/`, so later runs work offline. If the page starts using
+another outside address, the tests fail until `_outside` in [tests/conftest.py](tests/conftest.py)
+knows about it.
+
+Every pull request runs them in Chrome on GitHub ([tests.yml](.github/workflows/tests.yml)). To run them
+in WebKit, the engine behind Safari, as well, start the workflow by hand: Actions → Tests → *Run
+workflow*, and pick the branch. The swipe and pinch tests are Chrome only. A failed run keeps its
+screenshots and traces as a download on the run's page. To run WebKit here too (about 90 MB to
+download), use `.venv-tests/bin/playwright install webkit`, then
+`.venv-tests/bin/pytest --browser webkit`.
+
+Neither is an iPhone, which has its own rules for autoplay and full screen, so try the viewer on a
+real phone after changing it.
+
 ## Deploying (Railway)
 
 The live site is https://atlas-production-94f1.up.railway.app (Railway project `overland-atlas`,

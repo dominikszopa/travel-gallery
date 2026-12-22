@@ -10,6 +10,9 @@ cd "$(dirname "$0")"
 
 PORT="${PORT:-8765}"
 
+# Always use the project's venv, whether or not it is activated. See ensure_venv.
+export PATH="$PWD/venv/bin:$PATH"
+
 if [ -t 1 ]; then
   B=$'\033[1m'; D=$'\033[2m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; N=$'\033[0m'
 else
@@ -28,6 +31,22 @@ run() {
   local status=$?
   if [ $status -eq 0 ]; then echo "${G}✓ done${N}"; else echo "${R}✗ exited with status $status${N}"; fi
   return $status
+}
+
+# ensure_venv DIR REQUIREMENTS: create DIR if it is missing or its Python is gone (Homebrew
+# removes old versions on upgrade), and install REQUIREMENTS if they changed since last time.
+ensure_venv() {
+  local dir=$1 reqs=$2 stamp="$1/.installed-requirements"
+  if ! "$dir/bin/python3" -c '' 2>/dev/null; then
+    echo "Setting up $dir..."
+    python3 -m venv --clear "$dir" || return 1
+    hash -r  # forget the python3 found before the venv existed
+  fi
+  if ! cmp -s "$reqs" "$stamp"; then
+    echo "Installing $reqs into $dir..."
+    "$dir/bin/python3" -m pip install -q --disable-pip-version-check -r "$reqs" &&
+      cp "$reqs" "$stamp" || return 1
+  fi
 }
 
 # Each entry: "section|label|command". Commands run via eval in the repo root;
@@ -82,6 +101,8 @@ run_item() {
     cmd=${cmd:1}
     confirm "This changes files or the live site. Continue?" || { echo "Skipped."; return 0; }
   fi
+  # Not fatal: several items need only the standard library, so they still work offline.
+  ensure_venv venv requirements.txt || echo "${Y}Could not set up venv; trying anyway.${N}"
   run eval "$cmd"
 }
 

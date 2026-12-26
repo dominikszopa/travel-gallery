@@ -1,8 +1,6 @@
-# Overland Atlas
+# Map-based travel photo gallery
 
-A globe + gallery of two motorcycle trips, in photos and short videos. `index.html` is a
-Claude Design component (runtime in `support.js`); everything it shows comes from the
-`media/` directory.
+A photo and video gallery with a map view that can show a travel route on a globe and where the photos were taken.
 
 ## Layout
 

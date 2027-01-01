@@ -6,6 +6,10 @@ files with the same code scripts/build_media.py uses. Values already in the CSV 
 overwritten: existing rows only get their empty cells filled, files without a row get a new
 one, and rows for files that are not in media/photos/ are left alone.
 
+A file without a description gets an empty Description cell. update_exif.py writes the bare
+location into the description tag of such files, so a description that is only a place name
+(the file's own, its row's Location, or any other Location in the CSV) counts as none.
+
 Usage:
     python3 scripts/populate_exif_csv.py            # dry-run (default)
     python3 scripts/populate_exif_csv.py --write    # actually write media/exif.csv
@@ -41,6 +45,19 @@ def file_fields(path):
     }
 
 
+def drop_place_description(fields, row, known_places):
+    """Blank a Description that is only a place name, keeping it as the Location if there is none."""
+    desc = fields["Description"]
+    places = {place_key(fields["Location"]), place_key((row or {}).get("Location"))} | known_places
+    if desc and place_key(desc) in places:
+        fields["Description"] = ""
+        fields["Location"] = fields["Location"] or desc
+
+
+def place_key(text):
+    return " ".join((text or "").split()).casefold()
+
+
 def main():
     dry_run = "--write" not in sys.argv
     if dry_run:
@@ -54,12 +71,15 @@ def main():
             rows = list(reader)
     by_name = {(r.get("Filename") or "").strip(): r for r in rows if (r.get("Filename") or "").strip()}
 
+    known_places = {place_key(r.get("Location")) for r in rows} - {""}
+
     added = filled = unchanged = 0
     for path in sorted(PHOTOS.iterdir()):
         if path.name.startswith(".") or path.suffix.lower() not in IMAGE_EXT + VIDEO_EXT:
             continue
         fields = file_fields(path)
         row = by_name.get(path.name)
+        drop_place_description(fields, row, known_places)
         if row is None:
             rows.append({"Filename": path.name, **fields})
             added += 1

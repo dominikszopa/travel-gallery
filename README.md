@@ -62,7 +62,8 @@ that writes to your files or the live site:
 
    To start from what the files already carry, pre-populate the CSV from their metadata
    (date, place, GPS, description, camera). It only adds rows for files that have none and
-   fills empty cells, so it never overwrites what you've typed:
+   fills empty cells, so it never overwrites what you've typed. Files without a description
+   (or with only a place name in that tag) get an empty `Description`:
 
    ```bash
    python3 scripts/populate_exif_csv.py          # dry run — shows what would be added
